@@ -71,6 +71,12 @@ USAGE:
 Connects over RESP3 to <HOST:PORT> (default skeg-resp3 port is 6379),
 runs HELLO 3, SKEG.STATS, SKEG.SHARDS, and SKEG.VINDEX.LIST, and prints
 the aggregated result. Read-only; the connection is closed before exit.
+
+SKEG.STATS and SKEG.SHARDS are the operator's: a server without
+--tenant-auth answers them only when started with --admin-channel
+loopback (to a client on a loopback address); one with --tenant-auth only
+to its admin tenant. A refusal is reported as admin access required,
+apart from a server that cannot be reached.
 ";
 
 fn main() -> ExitCode {
@@ -173,7 +179,10 @@ fn run_stats(args: &[String]) -> Result<(), String> {
     let addr = args
         .first()
         .ok_or_else(|| format!("'stats' requires <HOST:PORT>\n\n{STATS_USAGE}"))?;
-    let s = stats::fetch(addr).map_err(|e| format!("stats failed: {e}"))?;
+    let s = stats::fetch(addr).map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("stats: {e}"),
+        _ => format!("stats failed: server at {addr} unavailable or not answering: {e}"),
+    })?;
     print!("{s}");
     Ok(())
 }

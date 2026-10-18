@@ -71,8 +71,8 @@ pub struct ServerStats {
 pub fn fetch(addr: &str) -> io::Result<ServerStats> {
     let mut sock = open(addr)?;
     let info = do_hello(&mut sock)?;
-    let aggregate = parse_aggregate(&do_call(&mut sock, &["SKEG.STATS"])?);
-    let shards = parse_shards(&do_call(&mut sock, &["SKEG.SHARDS"])?);
+    let aggregate = parse_aggregate(&operator_reply(do_call(&mut sock, &["SKEG.STATS"])?, "SKEG.STATS")?);
+    let shards = parse_shards(&operator_reply(do_call(&mut sock, &["SKEG.SHARDS"])?, "SKEG.SHARDS")?);
     let vindexes = parse_vindexes(&do_call(&mut sock, &["SKEG.VINDEX.LIST"])?);
     Ok(ServerStats {
         info,
@@ -80,6 +80,27 @@ pub fn fetch(addr: &str) -> io::Result<ServerStats> {
         shards,
         vindexes,
     })
+}
+
+/// The store-wide figures are the server's operator's: a server answers
+/// them to its backend's admin, or - without a backend - to a loopback peer
+/// when started with `--admin-channel loopback`. Any other caller gets a
+/// refusal, which is not data: `PermissionDenied`, apart from a server that
+/// cannot be reached.
+fn operator_reply(frame: Frame, command: &str) -> io::Result<Frame> {
+    match frame {
+        Frame::Error(e) if e.starts_with("ERR admin privileges required") || e.starts_with("NOAUTH") => {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{command}: admin access required ({e}); start the server with \
+                     --admin-channel loopback, or connect as its tenant backend's admin"
+                ),
+            ))
+        }
+        Frame::Error(e) => Err(io::Error::other(format!("{command}: {e}"))),
+        other => Ok(other),
+    }
 }
 
 fn open(addr: &str) -> io::Result<TcpStream> {
@@ -293,6 +314,42 @@ impl fmt::Display for ServerStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that answers HELLO 3 and then `reply` to every command.
+    fn answering(reply: &'static [u8]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).unwrap();
+            s.write_all(b"%2\r\n+version\r\n+0.8.0\r\n+mode\r\n+standalone\r\n").unwrap();
+            while s.read(&mut buf).map(|n| n > 0).unwrap_or(false) {
+                if s.write_all(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn a_refused_operator_command_is_admin_access_not_figures() {
+        let addr = answering(b"-ERR admin privileges required\r\n");
+        let err = fetch(&addr).expect_err("a refusal is not stats");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains("--admin-channel loopback"), "{err}");
+    }
+
+    #[test]
+    fn another_error_is_not_a_permission_and_an_absent_server_is_unreachable() {
+        let addr = answering(b"-ERR something else\r\n");
+        let err = fetch(&addr).expect_err("an error is not stats");
+        assert_ne!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let err = fetch(&free).expect_err("nobody listens");
+        assert_ne!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    }
 
     #[test]
     fn aggregate_parses_known_keys_ignores_unknown() {
