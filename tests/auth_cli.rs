@@ -243,7 +243,7 @@ fn server_bin() -> PathBuf {
 }
 
 struct Live {
-    child: std::process::Child,
+    child: Option<std::process::Child>,
     addr: String,
 }
 
@@ -265,7 +265,7 @@ impl Live {
             .find_map(|l| l.split_once(" listening on ").map(|(_, r)| r.split_whitespace().next().unwrap().to_owned()))
             .expect("no address");
         std::thread::spawn(move || lines.for_each(drop));
-        Self { child, addr }
+        Self { child: Some(child), addr }
     }
 
     fn login(&self, user: &str, pw: &str) -> Result<Conn, String> {
@@ -277,9 +277,19 @@ impl Live {
     }
 
     fn stop(mut self) {
+        let mut child = self.child.take().unwrap();
         // SAFETY: kill takes no pointers; the child is not reaped yet.
-        unsafe { libc::kill(libc::pid_t::try_from(self.child.id()).unwrap(), libc::SIGTERM) };
-        assert!(self.child.wait().unwrap().success());
+        unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGTERM) };
+        assert!(child.wait().unwrap().success());
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 }
 

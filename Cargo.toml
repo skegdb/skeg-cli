@@ -37,6 +37,17 @@ libc = "0.2"
 tempfile = "3"
 proptest = "1"
 
+# Hashing and compression stay fast in test builds: a store's preallocated
+# segments are gigabytes of zeros to hash.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.zstd-sys]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
 [[test]]
 name = "fake_server"
 harness = false

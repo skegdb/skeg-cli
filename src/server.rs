@@ -190,8 +190,25 @@ impl Drop for Server {
 }
 
 /// Whether the CLI speaks to a server announcing `version`.
-fn supported(version: &str) -> bool {
+pub(crate) fn supported(version: &str) -> bool {
     version.strip_prefix(SERVER_SERIES).is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `bin` as a path: a bare name is looked up on `PATH`, as a spawn would.
+///
+/// # Errors
+///
+/// A bare name found nowhere on `PATH`.
+pub(crate) fn resolve(bin: &Path) -> io::Result<PathBuf> {
+    if bin.components().count() > 1 {
+        return Ok(bin.to_path_buf());
+    }
+    std::env::var_os("PATH")
+        .iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join(bin))
+        .find(|p| p.is_file())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not on PATH", bin.display())))
 }
 
 /// The address in the server's `skeg <version> listening on <addr> (...)`

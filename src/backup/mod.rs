@@ -14,11 +14,12 @@
 
 pub(crate) mod archive;
 pub(crate) mod manifest;
+pub mod ops;
 
 use std::fmt;
 use std::io;
 
-pub use archive::{VerifiedManifest, verify, write_bundle};
+pub use archive::{Sink, VerifiedManifest, extract, verify, write_bundle};
 pub use manifest::{DirEntry, FileEntry, Manifest, Platform, Scope, ServerIdentity};
 
 /// Value of the manifest `schema` field.

@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use skeg_cli::args::{self, AuthCommand, BuildArgs, Command, StatsLogin};
+use skeg_cli::args::{self, AuthCommand, BackupCommand, BuildArgs, Command, StatsLogin};
 use skeg_cli::server::ServerSpec;
 use skeg_cli::auth::secret::read_secret;
 use skeg_cli::{build_index, inspect, stats};
@@ -36,6 +36,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Command::Inspect { dir, server } => run_inspect(&dir, &server),
         Command::Stats { addr, login } => run_stats(&addr, login.as_ref()),
         Command::Auth(cmd) => run_auth(&cmd),
+        Command::Backup(cmd) => run_backup(&cmd),
     }
 }
 
@@ -102,6 +103,37 @@ fn run_auth(cmd: &AuthCommand) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn run_backup(cmd: &BackupCommand) -> Result<(), String> {
+    use skeg_cli::backup::{self, Limits, ops};
+    let fail = |e: std::io::Error| format!("backup: {e}");
+    let report = match cmd {
+        BackupCommand::Create(o) => {
+            let r = ops::create(o).map_err(fail)?;
+            eprintln!("wrote {}", o.output.display());
+            r
+        }
+        BackupCommand::Restore(o) => {
+            let r = ops::restore(o).map_err(fail)?;
+            eprintln!("restored into {}", o.data_dir.display());
+            r
+        }
+        BackupCommand::Verify(path) => {
+            let file = std::fs::File::open(path).map_err(fail)?;
+            let v = backup::verify(std::io::BufReader::new(file), &Limits::default()).map_err(|e| format!("backup: {e}"))?;
+            println!(
+                "ok: {:?} bundle of skeg {} ({} shards), {} files, {} bytes, sha256 {}",
+                v.manifest.scope, v.manifest.server.version, v.manifest.shards, v.files_verified, v.data_bytes_verified, v.bundle_sha256
+            );
+            return Ok(());
+        }
+    };
+    println!(
+        "ok: {:?}, {} shards, {} files, {} bytes, bundle sha256 {}",
+        report.scope, report.shards, report.files, report.data_bytes, report.bundle_sha256
+    );
+    Ok(())
 }
 
 fn run_inspect(dir: &Path, server: &ServerSpec) -> Result<(), String> {

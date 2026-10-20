@@ -7,7 +7,7 @@ use std::rc::Rc;
 use sha2::{Digest, Sha256};
 
 use super::manifest::Item;
-use super::{BackupError, FileEntry, Limits, MANIFEST_NAME, Manifest};
+use super::{BackupError, DirEntry, FileEntry, Limits, MANIFEST_NAME, Manifest};
 
 const BLOCK: u64 = 512;
 /// Tar record size; zero padding after the end marker may reach the end of
@@ -103,12 +103,59 @@ struct Walk {
     bytes: u64,
 }
 
+/// Where [`extract`] puts each verified entry.
+pub trait Sink {
+    /// The first entry: the manifest, before any other entry.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the bundle.
+    fn manifest(&mut self, manifest: &Manifest) -> io::Result<()>;
+    /// A declared directory, its parent already delivered.
+    ///
+    /// # Errors
+    ///
+    /// Stops the extraction.
+    fn dir(&mut self, dir: &DirEntry) -> io::Result<()>;
+    /// Where to write a declared file's bytes. They are delivered as read,
+    /// before their digest is known: nothing extracted may be trusted until
+    /// [`extract`] returns `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// Stops the extraction.
+    fn file(&mut self, file: &FileEntry) -> io::Result<Box<dyn Write + '_>>;
+}
+
+struct Discard;
+
+impl Sink for Discard {
+    fn manifest(&mut self, _: &Manifest) -> io::Result<()> {
+        Ok(())
+    }
+    fn dir(&mut self, _: &DirEntry) -> io::Result<()> {
+        Ok(())
+    }
+    fn file(&mut self, _: &FileEntry) -> io::Result<Box<dyn Write + '_>> {
+        Ok(Box::new(io::sink()))
+    }
+}
+
 /// Verify a bundle read from `reader`, without writing anything.
 ///
 /// # Errors
 ///
 /// Any [`BackupError`] describing the first violation found.
 pub fn verify<R: Read>(reader: R, limits: &Limits) -> Result<VerifiedManifest, BackupError> {
+    extract(reader, limits, &mut Discard)
+}
+
+/// [`verify`], delivering each entry to `sink` as it is checked.
+///
+/// # Errors
+///
+/// As [`verify`], or the sink's error as [`BackupError::Io`].
+pub fn extract<R: Read>(reader: R, limits: &Limits, sink: &mut dyn Sink) -> Result<VerifiedManifest, BackupError> {
     let flags = Rc::new(Flags::default());
     let input = Input {
         inner: reader,
@@ -128,7 +175,7 @@ pub fn verify<R: Read>(reader: R, limits: &Limits) -> Result<VerifiedManifest, B
         flags: Rc::clone(&flags),
     });
 
-    let walk = walk(&mut archive, limits, &flags)?;
+    let walk = walk(&mut archive, limits, &flags, sink)?;
     let mut decoded = archive.into_inner();
     check_end_of_archive(&mut decoded, &flags)?;
 
@@ -157,6 +204,7 @@ fn walk<R: Read>(
     archive: &mut tar::Archive<R>,
     limits: &Limits,
     flags: &Flags,
+    sink: &mut dyn Sink,
 ) -> Result<Walk, BackupError> {
     let mut w = Walk::default();
     let mut long_name: Option<Vec<u8>> = None;
@@ -203,6 +251,7 @@ fn walk<R: Read>(
                 return Err(BackupError::ManifestNotFirst);
             }
             let manifest = read_manifest(&mut entry, size, limits, flags)?;
+            sink.manifest(&manifest).map_err(BackupError::Io)?;
             w.items = manifest.ordered();
             w.manifest = Some(manifest);
             continue;
@@ -234,6 +283,7 @@ fn walk<R: Read>(
                         actual: size,
                     });
                 }
+                sink.dir(&manifest.dirs[i]).map_err(BackupError::Io)?;
                 w.dirs += 1;
             }
             Item::File(i) => {
@@ -251,7 +301,10 @@ fn walk<R: Read>(
                         actual: size,
                     });
                 }
-                let digest = hash_entry(&mut entry, size, &mut buf, flags)?;
+                let mut out = sink.file(declared).map_err(BackupError::Io)?;
+                let digest = hash_entry(&mut entry, size, &mut buf, flags, &mut out)?;
+                out.flush().map_err(BackupError::Io)?;
+                drop(out);
                 if digest != declared.sha256 {
                     return Err(BackupError::HashMismatch(expected.to_string()));
                 }
@@ -364,6 +417,7 @@ fn hash_entry<R: Read>(
     size: u64,
     buf: &mut [u8],
     flags: &Flags,
+    out: &mut dyn Write,
 ) -> Result<String, BackupError> {
     let mut hasher = Sha256::new();
     let mut seen = 0u64;
@@ -373,6 +427,7 @@ fn hash_entry<R: Read>(
             break;
         }
         hasher.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(BackupError::Io)?;
         seen = seen
             .checked_add(n as u64)
             .ok_or(BackupError::SizeOverflow)?;

@@ -21,6 +21,7 @@ COMMANDS:
     inspect    Report the indexes and size of a stopped data directory.
     stats      Fetch live counters from a running server.
     auth       Manage the logins of an auth store offline.
+    backup     Create, verify or restore a bundle of a stopped store.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -114,6 +115,30 @@ The server must be stopped; new credentials take effect at its restart.
 Flag values cannot start with '-'.
 ";
 
+pub const BACKUP_USAGE: &str = "\
+skeg-cli backup - a verified bundle of a stopped store
+
+USAGE:
+    skeg-cli backup create --data-dir <DIR> --output <FILE> (--auth-store <AUTH> | --without-auth) [--server <PATH>]
+    skeg-cli backup verify <FILE>
+    skeg-cli backup restore <FILE> --data-dir <NEW-DIR> [--auth-store <NEW-AUTH>] [--server <PATH>]
+
+create   Refuses while a server has the store open for writing (it takes
+         the shared lock skeg takes on every shard). Copies every file of
+         the data directory and, unless --without-auth, the auth store and
+         its .quotas file; a file that changes during the copy fails the
+         bundle. The output is written privately, verified, then published;
+         it is never overwritten.
+verify   Checks every entry of the bundle against its manifest. Writes
+         nothing.
+restore  Into a new data directory (and a new auth store for a full
+         bundle), with the same skeg binary the bundle was made with. The
+         bundle is verified, extracted beside the target, opened read-only
+         by that server, and only then published.
+
+--server <PATH>   The skeg 0.8 binary [default: skeg on PATH]
+";
+
 /// What the command line asks for.
 #[derive(Debug)]
 pub enum Command {
@@ -124,6 +149,14 @@ pub enum Command {
     Inspect { dir: PathBuf, server: ServerSpec },
     Stats { addr: String, login: Option<StatsLogin> },
     Auth(AuthCommand),
+    Backup(BackupCommand),
+}
+
+#[derive(Debug)]
+pub enum BackupCommand {
+    Create(crate::backup::ops::CreateOptions),
+    Verify(PathBuf),
+    Restore(crate::backup::ops::RestoreOptions),
 }
 
 /// The login `stats` runs `HELLO 3 AUTH` with.
@@ -204,6 +237,7 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Result<
         Some("auth") => parse_auth(args, env),
         Some("inspect") => parse_inspect(args),
         Some("stats") => parse_stats(args, env),
+        Some("backup") => parse_backup(args),
         None | Some("-h" | "--help") => Ok(Command::Help(USAGE)),
         Some("-V" | "--version") => Ok(Command::Version),
         Some(other) => Err(format!("unknown command '{other}'\n\n{USAGE}")),
@@ -280,6 +314,47 @@ fn parse_stats(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Resul
         None => None,
     };
     Ok(Command::Stats { addr, login })
+}
+
+fn parse_backup(args: &[String]) -> Result<Command, String> {
+    use crate::backup::ops::{AuthChoice, CreateOptions, RestoreOptions};
+    let server = |f: &mut Flags| f.take("--server").map_or_else(ServerSpec::default, |b| ServerSpec { bin: PathBuf::from(b) });
+    let sub = args.get(1).map(String::as_str);
+    let rest: Vec<String> = args[1..].to_vec();
+    let cmd = match sub {
+        None | Some("-h" | "--help") => return Ok(Command::Help(BACKUP_USAGE)),
+        Some("create") => {
+            let Some(mut f) = Flags::parse(args, 2, &["--data-dir", "--output", "--auth-store", "--server"], &["--without-auth"])? else {
+                return Ok(Command::Help(BACKUP_USAGE));
+            };
+            let mut req = |flag: &str| f.take(flag).map(PathBuf::from).ok_or_else(|| format!("'backup create' requires {flag}"));
+            let (data_dir, output) = (req("--data-dir")?, req("--output")?);
+            let auth = match (f.take("--auth-store"), f.switch("--without-auth")) {
+                (Some(a), false) => AuthChoice::Store(PathBuf::from(a)),
+                (None, true) => AuthChoice::Without,
+                _ => return Err("'backup create' requires exactly one of --auth-store or --without-auth".to_owned()),
+            };
+            BackupCommand::Create(CreateOptions { data_dir, output, auth, server: server(&mut f) })
+        }
+        Some("verify") => {
+            let Some((file, _)) = operand_then_flags(&rest, BACKUP_USAGE, "'backup verify' requires <FILE>", &[], &[])? else {
+                return Ok(Command::Help(BACKUP_USAGE));
+            };
+            BackupCommand::Verify(PathBuf::from(file))
+        }
+        Some("restore") => {
+            let Some((file, mut f)) =
+                operand_then_flags(&rest, BACKUP_USAGE, "'backup restore' requires <FILE>", &["--data-dir", "--auth-store", "--server"], &[])?
+            else {
+                return Ok(Command::Help(BACKUP_USAGE));
+            };
+            let data_dir = f.take("--data-dir").map(PathBuf::from).ok_or("'backup restore' requires --data-dir")?;
+            let auth_store = f.take("--auth-store").map(PathBuf::from);
+            BackupCommand::Restore(RestoreOptions { bundle: PathBuf::from(file), data_dir, auth_store, server: server(&mut f) })
+        }
+        Some(_) => return Err(format!("unknown backup command\n\n{BACKUP_USAGE}")),
+    };
+    Ok(Command::Backup(cmd))
 }
 
 /// `<command> <OPERAND> [flags]`: `Ok(None)` asks for help.

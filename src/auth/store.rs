@@ -293,7 +293,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, TenantId, String)>, St
 
 /// Exclusive, non-blocking: one CLI writer at a time. The lock is on a
 /// sibling file, since the save replaces the store's inode.
-fn lock(store: &Path) -> io::Result<File> {
+pub(crate) fn lock(store: &Path) -> io::Result<File> {
     let mut name = store.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, "the store path has no file name"))?.to_owned();
     name.push(".lock");
     let path: PathBuf = store.with_file_name(name);
@@ -305,7 +305,7 @@ fn lock(store: &Path) -> io::Result<File> {
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let file = opts.open(&path)?;
-    flock_exclusive(&file).map_err(|e| {
+    crate::lock::try_lock(&file, crate::lock::Mode::Exclusive).map_err(|e| {
         if e.kind() == io::ErrorKind::WouldBlock {
             err(io::ErrorKind::WouldBlock, format!("{} is held by another skeg-cli auth command", path.display()))
         } else {
@@ -313,23 +313,6 @@ fn lock(store: &Path) -> io::Result<File> {
         }
     })?;
     Ok(file)
-}
-
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn flock_exclusive(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: flock(2) takes no pointers; the descriptor is open for the call.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(unix))]
-fn flock_exclusive(_: &File) -> io::Result<()> {
-    Ok(())
 }
 
 /// Save, then make the rename durable.

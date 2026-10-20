@@ -15,6 +15,7 @@ pub mod auth;
 pub mod backup;
 pub mod build;
 pub mod inspect;
+mod lock;
 pub mod resp;
 pub mod server;
 pub mod stats;
