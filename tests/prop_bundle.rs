@@ -7,9 +7,10 @@ mod prop_support;
 
 use std::io::Read;
 
-use backup_fixture::{Fixture, sha_hex, unzst, zst};
+use backup_fixture::{Fixture, RawTar, sha_hex, unzst, zst};
 use prop_support::{CASES, LONG_CASES, Mutation, fixture, mutation};
 use proptest::prelude::*;
+use proptest::sample::Index;
 use proptest::test_runner::Config;
 use skeg_cli::backup::{
     self, BackupError, Limits, MAX_FILES, MAX_MANIFEST_BYTES, MAX_PATH_BYTES, Manifest,
@@ -272,6 +273,97 @@ fn writer_matches_reader(f: &Fixture, a: &Around) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// An edit of the archive's member list, applied before the tar is written.
+#[derive(Clone, Debug)]
+enum MemberEdit {
+    Duplicate(Index, Index),
+    Insert(Index, String, Option<Vec<u8>>),
+    Remove(Index),
+    Swap(Index, Index),
+    Rename(Index, String),
+    Remode(Index, u32),
+}
+
+const NAMES: &[&str] = &[
+    "manifest.json",
+    "data",
+    "data/x",
+    "data/shard-0",
+    "data/shard-0/zz",
+    "data/shard-9",
+    "auth",
+    "auth/auth.kdb",
+    "auth/auth.kdb.quotas",
+    "data/..",
+    "data/./x",
+    "/data/x",
+];
+
+fn member_edit() -> impl Strategy<Value = MemberEdit> {
+    let name = proptest::sample::select(NAMES).prop_map(str::to_owned);
+    let data = proptest::option::of(proptest::collection::vec(any::<u8>(), 0..600));
+    prop_oneof![
+        (any::<Index>(), any::<Index>()).prop_map(|(a, b)| MemberEdit::Duplicate(a, b)),
+        (any::<Index>(), name.clone(), data).prop_map(|(a, n, d)| MemberEdit::Insert(a, n, d)),
+        any::<Index>().prop_map(MemberEdit::Remove),
+        (any::<Index>(), any::<Index>()).prop_map(|(a, b)| MemberEdit::Swap(a, b)),
+        (any::<Index>(), name).prop_map(|(a, n)| MemberEdit::Rename(a, n)),
+        (any::<Index>(), 0u32..=0o7777).prop_map(|(a, m)| MemberEdit::Remode(a, m)),
+    ]
+}
+
+type Member0 = (String, Option<Vec<u8>>, u32);
+
+impl MemberEdit {
+    fn apply(&self, list: &mut Vec<Member0>) {
+        if list.is_empty() {
+            return;
+        }
+        let n = list.len();
+        match self {
+            Self::Duplicate(a, b) => {
+                let m = list[a.index(n)].clone();
+                list.insert(b.index(n + 1), m);
+            }
+            Self::Insert(a, path, data) => {
+                let mode = if data.is_some() { 0o600 } else { 0o755 };
+                list.insert(a.index(n + 1), (path.clone(), data.clone(), mode));
+            }
+            Self::Remove(a) => {
+                list.remove(a.index(n));
+            }
+            Self::Swap(a, b) => list.swap(a.index(n), b.index(n)),
+            Self::Rename(a, path) => list[a.index(n)].0.clone_from(path),
+            Self::Remode(a, mode) => list[a.index(n)].2 = *mode,
+        }
+    }
+}
+
+fn restructured(f: &Fixture, edits: &[MemberEdit]) -> Result<(), TestCaseError> {
+    let json = f.manifest.to_json(&Limits::default()).unwrap();
+    let mut list: Vec<Member0> = vec![("manifest.json".into(), Some(json), 0o644)];
+    list.extend(f.entries());
+    for e in edits {
+        e.apply(&mut list);
+    }
+    let mut t = RawTar::new();
+    for (path, data, mode) in &list {
+        match data {
+            None => t.dir(path, *mode),
+            Some(d) => t.file(path, *mode, d),
+        };
+    }
+    t.end();
+    if let Ok(v) = verify(&t.zst(), &Limits::default()) {
+        check_mutated(f, &t.bytes, &v)?;
+    }
+    Ok(())
+}
+
+fn member_edits() -> impl Strategy<Value = Vec<MemberEdit>> {
+    proptest::collection::vec(member_edit(), 1..3)
+}
+
 fn edits() -> impl Strategy<Value = Vec<Mutation>> {
     proptest::collection::vec(mutation(), 1..4)
 }
@@ -300,6 +392,11 @@ proptest! {
     #[test]
     fn a_mutated_bundle_is_refused_or_still_consistent(f in fixture(), e in edits()) {
         mutated_zst(&f, &e)?;
+    }
+
+    #[test]
+    fn a_restructured_archive_is_refused_or_still_consistent(f in fixture(), e in member_edits()) {
+        restructured(&f, &e)?;
     }
 
     #[test]
@@ -349,6 +446,15 @@ mod long {
         #[ignore = "long run"]
         fn a_mutated_bundle_is_refused_or_still_consistent(f in fixture(), e in edits()) {
             mutated_zst(&f, &e)?;
+        }
+
+        #[test]
+        #[ignore = "long run"]
+        fn a_restructured_archive_is_refused_or_still_consistent(
+            f in fixture(),
+            e in member_edits(),
+        ) {
+            restructured(&f, &e)?;
         }
 
         #[test]

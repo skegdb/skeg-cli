@@ -122,6 +122,63 @@ fn auth_tail() -> impl Strategy<Value = Vec<String>> {
     proptest::collection::vec(item, 0..8).prop_map(|v| v.concat())
 }
 
+/// A complete, valid auth command, flags in random order, with an
+/// optional cost flag.
+fn complete() -> impl Strategy<Value = Vec<String>> {
+    type Op = (&'static [&'static str], &'static [&'static str], bool);
+    const OPS: &[Op] = &[
+        (
+            &["auth", "init"],
+            &["--store", "--admin-user", "--admin-tenant"],
+            true,
+        ),
+        (
+            &["auth", "user", "create"],
+            &["--store", "--user", "--tenant"],
+            true,
+        ),
+        (&["auth", "user", "passwd"], &["--store", "--user"], true),
+        (&["auth", "user", "delete"], &["--store", "--user"], false),
+        (&["auth", "user", "list"], &["--store"], false),
+        (&["auth", "verify"], &["--store"], false),
+    ];
+    (
+        proptest::sample::select(OPS),
+        any::<bool>(),
+        proptest::option::of(proptest::sample::select(&AUTH_VALUES[6..])),
+        proptest::collection::vec(random(), 4),
+    )
+        .prop_flat_map(|((prefix, required, password), stdin, cost, values)| {
+            let mut groups: Vec<Vec<String>> = required
+                .iter()
+                .zip(&values)
+                .map(|(f, v)| vec![(*f).to_owned(), v.clone()])
+                .collect();
+            if password {
+                groups.push(if stdin {
+                    vec!["--password-stdin".to_owned()]
+                } else {
+                    vec!["--password-file".to_owned(), "zqpwfile".to_owned()]
+                });
+                if let Some(c) = cost {
+                    groups.push(vec![(*c).to_owned(), "3".to_owned()]);
+                }
+            }
+            let prefix: Vec<String> = prefix.iter().map(|s| (*s).to_owned()).collect();
+            Just(groups)
+                .prop_shuffle()
+                .prop_map(move |g| [prefix.clone(), g.concat()].concat())
+        })
+}
+
+/// An auth argv: a complete command, or a prefix with arbitrary flags.
+fn auth_argv() -> impl Strategy<Value = Vec<String>> {
+    prop_oneof![
+        1 => complete(),
+        1 => (auth_prefix(), auth_tail()).prop_map(|(p, t)| [p, t].concat()),
+    ]
+}
+
 /// How a password is put on the command line.
 #[derive(Clone, Debug)]
 enum Leak {
@@ -167,14 +224,13 @@ fn no_panic(args: &[String], env: &Option<String>) {
 }
 
 fn refused(
-    prefix: Vec<String>,
-    tail: Vec<String>,
+    args: Vec<String>,
     at: &Index,
     how: &Leak,
     s: &str,
     env: &Option<String>,
 ) -> Result<(), TestCaseError> {
-    let args = place([prefix, tail].concat(), at, how, s);
+    let args = place(args, at, how, s);
     match run(&args, env) {
         Err(e) => prop_assert!(!e.contains(s), "{args:?} echoed the secret: {e}"),
         Ok(Command::Help(_)) => {}
@@ -186,12 +242,7 @@ fn refused(
 /// No auth error carries a random argument or the environment's value; a
 /// command needing a password was given a password source and no
 /// environment password.
-fn no_echo(
-    prefix: Vec<String>,
-    tail: Vec<String>,
-    env: &Option<String>,
-) -> Result<(), TestCaseError> {
-    let args = [prefix, tail].concat();
+fn no_echo(args: Vec<String>, env: &Option<String>) -> Result<(), TestCaseError> {
     match run(&args, env) {
         Err(e) => {
             for a in args.iter().chain(env).filter(|a| a.contains("zq")) {
@@ -228,23 +279,21 @@ proptest! {
 
     #[test]
     fn a_password_on_argv_is_refused_without_echo(
-        prefix in auth_prefix(),
-        tail in auth_tail(),
+        args in auth_argv(),
         at in any::<Index>(),
         how in leak(),
         s in secret(),
         env in env_value(),
     ) {
-        refused(prefix, tail, &at, &how, &s, &env)?;
+        refused(args, &at, &how, &s, &env)?;
     }
 
     #[test]
     fn auth_errors_never_echo_an_argument(
-        prefix in auth_prefix(),
-        tail in auth_tail(),
+        args in auth_argv(),
         env in env_value(),
     ) {
-        no_echo(prefix, tail, &env)?;
+        no_echo(args, &env)?;
     }
 }
 
@@ -266,24 +315,22 @@ mod long {
         #[test]
         #[ignore = "long run"]
         fn a_password_on_argv_is_refused_without_echo(
-            prefix in auth_prefix(),
-            tail in auth_tail(),
+            args in auth_argv(),
             at in any::<Index>(),
             how in leak(),
             s in secret(),
             env in env_value(),
         ) {
-            refused(prefix, tail, &at, &how, &s, &env)?;
+            refused(args, &at, &how, &s, &env)?;
         }
 
         #[test]
         #[ignore = "long run"]
         fn auth_errors_never_echo_an_argument(
-            prefix in auth_prefix(),
-            tail in auth_tail(),
+            args in auth_argv(),
             env in env_value(),
         ) {
-            no_echo(prefix, tail, &env)?;
+            no_echo(args, &env)?;
         }
     }
 }

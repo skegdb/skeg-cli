@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 418bec62eece0730801b6a2fdaac00b374ec3eb6c00af8ea7ec57606e4ca8b54 # shrinks to c = ((2, 0), "<f4", false, "(0, 0)", 0)
+cc ac3aa451538ca6c2022ed1446e2a363a6a17e0267be46888a15fb634379bdcff # shrinks to i = Fbin { n: 4294967295, dim: 1, values: 0, cut: None }
+cc 66b9a8ec9bf5a908a8a746191228552a9d39a8620a06fd32a71f18f8c2b7dc22 # shrinks to i = Fbin { n: 4294967295, dim: 1, values: 0, cut: None }
