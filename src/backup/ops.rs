@@ -102,6 +102,36 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
+/// `rename(2)` that fails with `AlreadyExists` instead of replacing `to`,
+/// even an empty directory created after the last check.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(unsafe_code)]
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| err(io::ErrorKind::InvalidInput, "path holds a NUL byte"));
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: both pointers are NUL-terminated strings alive for the call.
+    #[cfg(target_os = "linux")]
+    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Elsewhere: refused if `to` exists now; a directory created in the last
+/// instant can still be replaced.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    absent(to, "target")?;
+    fs::rename(from, to)
+}
+
 #[cfg(unix)]
 fn mode_of(m: &fs::Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt;
@@ -461,9 +491,7 @@ pub fn restore(o: &RestoreOptions) -> io::Result<Report> {
             crate::auth::store::verify(store)?;
         }
         absent(&o.data_dir, "data directory")?;
-        // ponytail: rename(2) replaces an empty directory created in the last
-        // instant; renameat2(RENAME_NOREPLACE) closes that if it matters.
-        fs::rename(&staging.data, &o.data_dir)?;
+        rename_noreplace(&staging.data, &o.data_dir)?;
         if let (Some((store, quotas)), Some(target)) = (&staging.auth, &o.auth_store) {
             fs::hard_link(store, target)?;
             if fs::symlink_metadata(quotas).is_ok() {
@@ -513,4 +541,24 @@ fn set_mode(p: &Path, mode: u32) -> io::Result<()> {
 #[cfg(not(unix))]
 fn set_mode(_: &Path, _: u32) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_never_replaces_an_empty_directory() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, to) = (t.path().join("staged"), t.path().join("target"));
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("f"), b"x").unwrap();
+        fs::create_dir(&to).unwrap();
+        let e = rename_noreplace(&from, &to).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{e}");
+        assert!(from.join("f").exists());
+        fs::remove_dir(&to).unwrap();
+        rename_noreplace(&from, &to).unwrap();
+        assert_eq!(fs::read(to.join("f")).unwrap(), b"x");
+    }
 }
