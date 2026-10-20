@@ -1,0 +1,61 @@
+[package]
+name = "skeg-cli-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+skeg-cli = { path = ".." }
+zstd = { version = "0.13", default-features = false }
+sha2 = "0.10"
+tempfile = "3"
+
+# Not a member of any parent workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "verify_bundle"
+path = "fuzz_targets/verify_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "verify_tar"
+path = "fuzz_targets/verify_tar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_parse"
+path = "fuzz_targets/manifest_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "args_parse"
+path = "fuzz_targets/args_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input_header"
+path = "fuzz_targets/input_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "make_seeds"
+path = "src/make_seeds.rs"
+test = false
+doc = false
+bench = false
