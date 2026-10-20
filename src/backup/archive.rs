@@ -393,7 +393,9 @@ fn check_end_of_archive<D: Read>(
         .pos
         .checked_add(BLOCK)
         .ok_or(BackupError::SizeOverflow)?;
-    let record_end = second_end.next_multiple_of(RECORD);
+    let record_end = second_end
+        .checked_next_multiple_of(RECORD)
+        .ok_or(BackupError::SizeOverflow)?;
     let start = decoded.pos;
     let mut buf = [0u8; 4096];
     loop {

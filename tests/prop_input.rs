@@ -340,7 +340,6 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "bug found, fix pending"]
     fn npy_reader_conforms_to_the_format(c in conforming()) {
         npy_conforms(c.0, c.1, c.2, &c.3, c.4)?;
     }
@@ -378,7 +377,6 @@ fn with_payload(mut header: Vec<u8>, values: &[f32]) -> Vec<u8> {
 /// header at offset 12; read as version 1.0 the payload starts two bytes
 /// early and the values come back shifted.
 #[test]
-#[ignore = "bug found, fix pending"]
 fn an_npy_version_other_than_1_0_is_refused_or_read_correctly() {
     let dict = npy_dict("<f4", false, "(1, 1)");
     let unpadded = 12 + dict.len() + 1;
@@ -397,7 +395,6 @@ fn an_npy_version_other_than_1_0_is_refused_or_read_correctly() {
 /// A Fortran-order array is column-major: read as C order it comes back
 /// transposed.
 #[test]
-#[ignore = "bug found, fix pending"]
 fn a_fortran_order_npy_is_refused_or_read_correctly() {
     // The 2x3 matrix [[0, 1, 2], [3, 4, 5]] stored column by column.
     let h = npy_header((1, 0), &npy_dict("<f4", true, "(2, 3)"), None);
@@ -413,7 +410,6 @@ fn a_fortran_order_npy_is_refused_or_read_correctly() {
 /// A non-numeric shape element is skipped, so a 3-element shape is read as
 /// a 2-D one.
 #[test]
-#[ignore = "bug found, fix pending"]
 fn an_npy_shape_with_a_non_numeric_element_is_refused() {
     let h = npy_header((1, 0), &npy_dict("<f4", false, "(2, x, 3)"), None);
     assert!(read_npy(&with_payload(h, &[0.0; 6])).is_err());

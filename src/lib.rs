@@ -93,9 +93,14 @@ pub fn read_vectors(path: &Path) -> io::Result<(Vec<f32>, usize, usize)> {
 /// Parse the `(n, dim)` shape from a `NumPy` header dict string, rejecting
 /// anything that is not a 2-D little-endian float32 array.
 fn parse_npy_shape(header: &str) -> io::Result<(usize, usize)> {
-    if !header.contains("<f4") {
+    if !header.contains("'descr': '<f4'") {
         return Err(bad_data(
             "only little-endian float32 (<f4) .npy is supported",
+        ));
+    }
+    if !header.contains("'fortran_order': False") {
+        return Err(bad_data(
+            "only C-order .npy is supported (fortran_order must be False)",
         ));
     }
     let sh = header
@@ -110,22 +115,43 @@ fn parse_npy_shape(header: &str) -> io::Result<(usize, usize)> {
         .find(')')
         .ok_or_else(|| bad_data("malformed .npy shape"))?
         + lp;
-    let dims: Vec<usize> = header[lp..rp]
+    // A trailing comma leaves one empty element; any other element must be
+    // a plain integer, so a malformed dimension is refused, never skipped.
+    let inner = header[lp..rp].trim();
+    let inner = inner.strip_suffix(',').unwrap_or(inner);
+    let dims = inner
         .split(',')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
+        .map(|s| s.trim().parse::<usize>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| bad_data("malformed .npy shape"))?;
     if dims.len() != 2 {
         return Err(bad_data("expected a 2-D .npy array"));
     }
     Ok((dims[0], dims[1]))
 }
 
-fn read_npy(path: &Path) -> io::Result<(Vec<f32>, usize, usize)> {
-    let bytes = std::fs::read(path)?;
-    if bytes.len() < 10 || &bytes[0..6] != b"\x93NUMPY" {
+/// Check the 10-byte `.npy` preamble and return the header length. Only
+/// format version 1.0 is read: 2.0 and 3.0 use a 4-byte length at a different
+/// offset, so reading them as 1.0 would shift every value.
+fn npy_header_len(pre: &[u8; 10]) -> io::Result<usize> {
+    if &pre[0..6] != b"\x93NUMPY" {
         return Err(bad_data("not a .npy file (bad magic)"));
     }
-    let header_len = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+    if pre[6..8] != [1, 0] {
+        return Err(bad_data(format!(
+            "unsupported .npy format version {}.{} (only 1.0 is supported)",
+            pre[6], pre[7]
+        )));
+    }
+    Ok(u16::from_le_bytes([pre[8], pre[9]]) as usize)
+}
+
+fn read_npy(path: &Path) -> io::Result<(Vec<f32>, usize, usize)> {
+    let bytes = std::fs::read(path)?;
+    let Some(pre) = bytes.first_chunk::<10>() else {
+        return Err(bad_data("not a .npy file (bad magic)"));
+    };
+    let header_len = npy_header_len(pre)?;
     if 10 + header_len > bytes.len() {
         return Err(bad_data("truncated .npy header"));
     }
@@ -193,10 +219,7 @@ fn read_npy_header(path: &Path) -> io::Result<(usize, usize, usize)> {
     let mut pre = [0u8; 10];
     f.read_exact(&mut pre)
         .map_err(|_| bad_data("truncated .npy header"))?;
-    if &pre[0..6] != b"\x93NUMPY" {
-        return Err(bad_data("not a .npy file (bad magic)"));
-    }
-    let header_len = u16::from_le_bytes([pre[8], pre[9]]) as usize;
+    let header_len = npy_header_len(&pre)?;
     let mut header_bytes = vec![0u8; header_len];
     f.read_exact(&mut header_bytes)
         .map_err(|_| bad_data("truncated .npy header"))?;
