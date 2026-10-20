@@ -270,7 +270,7 @@ fn walk<R: Read>(
 }
 
 /// The NUL-terminated name field; bytes after the terminator must be zero.
-fn name_field(field: &[u8]) -> Result<Vec<u8>, BackupError> {
+pub(crate) fn name_field(field: &[u8]) -> Result<Vec<u8>, BackupError> {
     let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
     if field[end..].iter().any(|&b| b != 0) {
         return Err(BackupError::Corrupt("bytes after the end of a name".into()));
@@ -284,19 +284,29 @@ fn read_long_name<R: Read>(
     limits: &Limits,
     flags: &Flags,
 ) -> Result<Vec<u8>, BackupError> {
-    let limit = limits.max_path_bytes();
-    // The stored name carries one terminating NUL.
+    check_long_name_size(size, limits.max_path_bytes())?;
+    long_name(read_exact_entry(entry, size, flags)?)
+}
+
+/// Refuse a long-name member larger than a path of `limit` bytes, before
+/// anything is read or allocated. The stored name carries one terminating
+/// NUL.
+pub(crate) fn check_long_name_size(size: u64, limit: usize) -> Result<(), BackupError> {
     if size > limit as u64 + 1 {
         return Err(BackupError::PathTooLong {
             len: usize::try_from(size - 1).unwrap_or(usize::MAX),
             limit,
         });
     }
-    let mut name = read_exact_entry(entry, size, flags)?;
-    if name.pop() != Some(0) || name.contains(&0) || name.is_empty() {
+    Ok(())
+}
+
+/// The name stored in a long-name member: non-empty, then exactly one NUL.
+pub(crate) fn long_name(mut stored: Vec<u8>) -> Result<Vec<u8>, BackupError> {
+    if stored.pop() != Some(0) || stored.contains(&0) || stored.is_empty() {
         return Err(BackupError::Corrupt("malformed long name".into()));
     }
-    Ok(name)
+    Ok(stored)
 }
 
 fn read_manifest<R: Read>(

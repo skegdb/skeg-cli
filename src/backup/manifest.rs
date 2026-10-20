@@ -145,13 +145,7 @@ impl Manifest {
         let mut prev: Option<&str> = None;
         for f in &self.files {
             check_path(&f.path, Kind::File, limits)?;
-            check_mode(f.mode)?;
-            if f.path.starts_with("auth/") && f.mode & 0o077 != 0 {
-                return Err(field(
-                    "mode",
-                    format!("{} must not be group or world accessible", f.path),
-                ));
-            }
+            check_file_mode(&f.path, f.mode)?;
             hex("sha256", &f.sha256, &[64])?;
             check_order(&mut prev, &f.path)?;
         }
@@ -232,10 +226,7 @@ impl Manifest {
     ///
     /// [`BackupError::SizeOverflow`] if the sum does not fit in a `u64`.
     pub fn total_bytes(&self) -> Result<u64, BackupError> {
-        self.files
-            .iter()
-            .try_fold(0u64, |acc, f| acc.checked_add(f.size))
-            .ok_or(BackupError::SizeOverflow)
+        checked_total(self.files.iter().map(|f| f.size)).ok_or(BackupError::SizeOverflow)
     }
 
     /// Declared entries in archive order: strictly increasing byte order of
@@ -278,7 +269,7 @@ impl Item {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Dir,
     File,
 }
@@ -294,7 +285,7 @@ fn invalid(path: &str, reason: &'static str) -> BackupError {
     }
 }
 
-fn check_path(path: &str, kind: Kind, limits: &Limits) -> Result<(), BackupError> {
+pub(crate) fn check_path(path: &str, kind: Kind, limits: &Limits) -> Result<(), BackupError> {
     if path.len() > limits.max_path_bytes() {
         return Err(BackupError::PathTooLong {
             len: path.len(),
@@ -342,14 +333,33 @@ fn check_path(path: &str, kind: Kind, limits: &Limits) -> Result<(), BackupError
     Ok(())
 }
 
-fn check_mode(mode: u32) -> Result<(), BackupError> {
+pub(crate) fn check_mode(mode: u32) -> Result<(), BackupError> {
     if mode > 0o777 {
         return Err(field("mode", format!("{mode:o} has bits beyond 0777")));
     }
     Ok(())
 }
 
-fn check_order<'a>(prev: &mut Option<&'a str>, path: &'a str) -> Result<(), BackupError> {
+/// A file's mode: within 0777, and private to its owner under `auth/`.
+pub(crate) fn check_file_mode(path: &str, mode: u32) -> Result<(), BackupError> {
+    check_mode(mode)?;
+    if path.starts_with("auth/") && mode & 0o077 != 0 {
+        return Err(field(
+            "mode",
+            format!("{path} must not be group or world accessible"),
+        ));
+    }
+    Ok(())
+}
+
+/// Sum of `sizes`, `None` if it does not fit in a `u64`.
+pub(crate) fn checked_total(sizes: impl IntoIterator<Item = u64>) -> Option<u64> {
+    sizes
+        .into_iter()
+        .try_fold(0u64, |acc, size| acc.checked_add(size))
+}
+
+pub(crate) fn check_order<'a>(prev: &mut Option<&'a str>, path: &'a str) -> Result<(), BackupError> {
     if let Some(p) = *prev {
         match p.as_bytes().cmp(path.as_bytes()) {
             std::cmp::Ordering::Less => {}

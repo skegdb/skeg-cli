@@ -12,8 +12,8 @@
 //! contents, applying the same [`Limits`] so it never emits a bundle that
 //! [`verify`] rejects.
 
-mod archive;
-mod manifest;
+pub(crate) mod archive;
+pub(crate) mod manifest;
 
 use std::fmt;
 use std::io;

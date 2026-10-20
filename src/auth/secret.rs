@@ -95,22 +95,35 @@ pub fn read_secret(source: &SecretSource) -> Result<Vec<u8>, SecretError> {
     finish(raw)
 }
 
+/// Bytes read at most: the limit plus one sentinel byte.
+pub(crate) const READ_CAP: u64 = MAX_SECRET_BYTES as u64 + 1;
+
+pub(crate) fn over_limit(len: usize) -> bool {
+    len > MAX_SECRET_BYTES
+}
+
+/// No group or other permission bits.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn private_mode(mode: u32) -> bool {
+    mode & 0o077 == 0
+}
+
 /// At most [`MAX_SECRET_BYTES`] plus one sentinel byte: reading the
 /// sentinel proves the input is over the limit without reading the rest.
 fn read_bounded(reader: impl Read) -> Result<Vec<u8>, SecretError> {
     let mut buf = Vec::new();
     reader
-        .take(MAX_SECRET_BYTES as u64 + 1)
+        .take(READ_CAP)
         .read_to_end(&mut buf)
         .map_err(SecretError::Io)?;
-    if buf.len() > MAX_SECRET_BYTES {
+    if over_limit(buf.len()) {
         buf.fill(0);
         return Err(SecretError::TooLarge);
     }
     Ok(buf)
 }
 
-fn finish(mut raw: Vec<u8>) -> Result<Vec<u8>, SecretError> {
+pub(crate) fn finish(mut raw: Vec<u8>) -> Result<Vec<u8>, SecretError> {
     if raw.last() == Some(&b'\n') {
         raw.pop();
     }
@@ -142,7 +155,7 @@ fn open_private(path: &std::path::Path) -> Result<std::fs::File, SecretError> {
     if !meta.file_type().is_file() {
         return Err(SecretError::NotRegular);
     }
-    if meta.mode() & 0o077 != 0 {
+    if !private_mode(meta.mode()) {
         return Err(SecretError::Permissions(meta.mode()));
     }
     Ok(file)
