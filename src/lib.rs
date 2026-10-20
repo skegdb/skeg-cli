@@ -21,6 +21,7 @@
 //! ```
 
 pub mod args;
+pub mod auth;
 pub mod backup;
 pub mod inspect;
 pub mod stats;
