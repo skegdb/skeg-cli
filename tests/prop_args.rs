@@ -27,7 +27,7 @@ const COMMANDS: &[&str] = &[
     "list",
 ];
 const META: &[&str] = &["-h", "--help", "-V", "--version", "-", "--", "", "="];
-const BUILD_FLAGS: &[&str] = &["--input", "--output", "--name", "--r", "--l"];
+const BUILD_FLAGS: &[&str] = &["--input", "--output", "--name", "--kind", "--l", "--server"];
 /// Auth flags that take a value.
 const AUTH_VALUES: &[&str] = &[
     "--store",

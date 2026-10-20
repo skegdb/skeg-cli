@@ -7,7 +7,7 @@ license = "Apache-2.0"
 repository = "https://github.com/skegdb/skeg-cli"
 homepage = "https://github.com/skegdb/skeg-cli"
 authors = ["skeg contributors"]
-description = "Command-line tool for skeg (offline index build, data-dir inspect, server stats)"
+description = "Command-line tool for skeg (dataset load, store inspect, server stats, auth, backup)"
 keywords = ["vector-database", "skeg", "cli"]
 categories = ["command-line-utilities"]
 
@@ -20,8 +20,7 @@ name = "skeg-cli"
 path = "src/main.rs"
 
 [dependencies]
-skeg-vector = "0.1.1"
-skeg-resp3 = "0.1.1"
+skeg-resp3 = "0.3.0"
 bytes = "1"
 tar = { version = "0.4", default-features = false }
 zstd = { version = "0.13", default-features = false }
@@ -35,6 +34,10 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 proptest = "1"
+
+[[test]]
+name = "fake_server"
+harness = false
 
 [lints.clippy]
 uninlined_format_args = "allow"

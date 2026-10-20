@@ -11,8 +11,8 @@ use std::cell::Cell;
 use prop_support::{CASES, LONG_CASES};
 use proptest::prelude::*;
 use proptest::test_runner::Config;
-use skeg_cli::{build_index, read_header, read_vectors};
-use skeg_vector::VamanaConfig;
+use skeg_cli::server::ServerSpec;
+use skeg_cli::{BuildOptions, build_index, read_header, read_vectors};
 
 const REGRESSIONS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -210,12 +210,12 @@ impl Input {
     }
 }
 
-/// Small enough that a build over any accepted input stays quick.
-fn small_config() -> VamanaConfig {
-    VamanaConfig {
-        r: 4,
-        l_search: 8,
-        ..VamanaConfig::default()
+/// Options whose server binary does not exist: a build gets as far as
+/// starting it only once the input has passed every check.
+fn no_server(dir: &std::path::Path) -> BuildOptions {
+    BuildOptions {
+        server: ServerSpec { bin: dir.join("no-such-skeg") },
+        ..BuildOptions::default()
     }
 }
 
@@ -258,21 +258,17 @@ fn check(input: &Input) -> Result<(), TestCaseError> {
     }
 
     let out = dir.path().join("out");
-    let (built, peak) = largest(|| build_index(&path, &out, "p", &small_config()));
-    if let Ok(stats) = &built {
-        let need = claimed(stats.n, stats.dim).unwrap();
-        prop_assert!(
-            need <= len,
-            "built {}x{} from {len} bytes",
-            stats.n,
-            stats.dim
-        );
-    } else {
-        prop_assert!(
-            peak <= bound,
-            "a refused build allocated {peak} bytes for {len} bytes"
-        );
+    let (built, peak) = largest(|| build_index(&path, &out, "p", &no_server(dir.path())));
+    let err = built.expect_err("no server to build with");
+    prop_assert!(peak <= bound, "a refused build allocated {peak} bytes for {len} bytes");
+    if err.to_string().contains("cannot start the server") {
+        let (offset, n, dim) = read_header(&path).expect("the build read this header");
+        let need = claimed(n, dim).and_then(|c| c.checked_add(offset));
+        prop_assert!(n > 0 && dim > 0, "an empty {n}x{dim} dataset reached the server");
+        prop_assert!(need.is_some_and(|need| need <= len), "{n}x{dim} reached the server from {len} bytes");
     }
+    let left = std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0);
+    prop_assert_eq!(left, 0, "a failed build left files in its output");
     Ok(())
 }
 
@@ -293,13 +289,10 @@ fn npy_conforms(
     let path = dir.path().join("d.npy");
     std::fs::write(&path, &bytes).unwrap();
 
-    let dims: Option<Vec<usize>> = shape
-        .trim_matches(['(', ')'])
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.parse().ok())
-        .collect();
+    // A tuple: one trailing comma allowed, every element an integer.
+    let inner = shape.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or("x").trim();
+    let inner = inner.strip_suffix(',').unwrap_or(inner);
+    let dims: Option<Vec<usize>> = inner.split(',').map(|s| s.trim().parse().ok()).collect();
     let two_d = match dims.as_deref() {
         Some(&[n, d]) => claimed(n, d).filter(|&b| b <= values * 4).map(|_| (n, d)),
         _ => None,

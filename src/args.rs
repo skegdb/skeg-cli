@@ -4,9 +4,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use skeg_vector::VamanaConfig;
-
 use crate::auth::secret::SecretSource;
+use crate::build::BuildOptions;
+use crate::server::ServerSpec;
 
 pub const USAGE: &str = concat!(
     "skeg-cli ",
@@ -17,10 +17,9 @@ USAGE:
     skeg-cli <COMMAND> [OPTIONS]
 
 COMMANDS:
-    build      Build a Vamana index offline from a vector dataset.
-    inspect    Walk a data directory and report VINDEXes and sizes.
-    stats      Fetch SKEG.STATS / SKEG.SHARDS / SKEG.VINDEX.LIST from a
-               running skeg-resp3 server.
+    build      Load a vector dataset into a new data directory.
+    inspect    Report the indexes and size of a stopped data directory.
+    stats      Fetch live counters from a running server.
     auth       Manage the logins of an auth store offline.
 
 GLOBAL OPTIONS:
@@ -32,45 +31,54 @@ Run 'skeg-cli <COMMAND> --help' for command-specific options.
 );
 
 pub const BUILD_USAGE: &str = "\
-skeg-cli build - offline Vamana index builder
+skeg-cli build - load a vector dataset into a new data directory
 
 USAGE:
     skeg-cli build --input <FILE> --output <DIR> [OPTIONS]
 
-Reads a vector dataset, constructs a Vamana graph once, and writes a
-ready-to-serve skeg data directory. Serve it with:
+Starts a private skeg server on <DIR> (absent or empty), creates the
+index, loads every row (row i gets id i), folds it into the graph and
+stops the server. The store is written by the server itself, so the
+same skeg version serves it:
 
-    skeg --mode serve --data-dir <DIR>
-    skeg-resp3 --mode serve --data-dir <DIR>
+    skeg --data-dir <DIR>
 
 OPTIONS:
-    --input  <FILE>   Dataset: .npy (NumPy f32) or .fbin ([u32 n][u32 dim][f32])
-    --output <DIR>    Output data directory (created if missing)
-    --name   <NAME>   VINDEX name [default: default]
-    --r      <R>      Max graph out-degree [default: 64]
-    --l      <L>      Query-time search-list size [default: 100]
+    --input  <FILE>   Dataset: .npy (NumPy 1.0, <f4, C order) or .fbin
+                      ([u32 n][u32 dim][f32 data])
+    --output <DIR>    New data directory (absent or empty)
+    --name   <NAME>   Index name, 1-240 bytes of [A-Za-z0-9._-] [default: default]
+    --kind   <KIND>   Vector code, e.g. tq2 or int8 [default: the server's]
+    --l      <L>      Query-time search-list size [default: the server's]
+    --server <PATH>   The skeg 0.8 binary [default: skeg on PATH]
 ";
 
 pub const INSPECT_USAGE: &str = "\
 skeg-cli inspect - offline introspection of a data directory
 
 USAGE:
-    skeg-cli inspect <DATA-DIR>
+    skeg-cli inspect <DATA-DIR> [--server <PATH>]
 
-Walks <DATA-DIR>, enumerates every shard-<N>/ subdirectory, lists the
-VINDEXes registered in each, and prints their dim, vector count, and
-on-disk sizes. The server does not need to be running.
+Starts a private read-only skeg (--mode serve) on <DATA-DIR> and prints
+its indexes (dim, kind, vectors, size) and the bytes the directory
+occupies. The store's files are only read; a store that server cannot
+open is reported with its refusal. Stop the store's own server first.
+
+OPTIONS:
+    --server <PATH>   The skeg 0.8 binary [default: skeg on PATH]
 ";
 
 pub const STATS_USAGE: &str = "\
 skeg-cli stats - fetch live stats from a running server
 
 USAGE:
-    skeg-cli stats <HOST:PORT>
+    skeg-cli stats <HOST:PORT> [--user <USER> (--password-file <FILE> | --password-stdin)]
 
-Connects over RESP3 to <HOST:PORT> (default skeg-resp3 port is 6379),
-runs HELLO 3, SKEG.STATS, SKEG.SHARDS, and SKEG.VINDEX.LIST, and prints
-the aggregated result. Read-only; the connection is closed before exit.
+Connects over RESP3 to <HOST:PORT> (skeg's default is 127.0.0.1:6379),
+runs HELLO 3 (with AUTH when --user is given), SKEG.STATS, SKEG.SHARDS
+and SKEG.VINDEX.LIST, and prints the result. Read-only; the connection
+is closed before exit. A refused login is an error, never retried
+anonymously. The password follows the rules of 'skeg-cli auth --help'.
 
 SKEG.STATS and SKEG.SHARDS are the operator's: a server without
 --tenant-auth answers them only when started with --admin-channel
@@ -113,9 +121,16 @@ pub enum Command {
     Help(&'static str),
     Version,
     Build(BuildArgs),
-    Inspect(PathBuf),
-    Stats(String),
+    Inspect { dir: PathBuf, server: ServerSpec },
+    Stats { addr: String, login: Option<StatsLogin> },
     Auth(AuthCommand),
+}
+
+/// The login `stats` runs `HELLO 3 AUTH` with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatsLogin {
+    pub user: String,
+    pub password: SecretSource,
 }
 
 /// An `auth` operation on the store at `store`.
@@ -174,7 +189,7 @@ pub struct BuildArgs {
     pub input: PathBuf,
     pub output: PathBuf,
     pub name: String,
-    pub config: VamanaConfig,
+    pub opts: BuildOptions,
 }
 
 /// Parse argv without the program name; `env` looks up an environment
@@ -187,18 +202,8 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Result<
     match args.first().map(String::as_str) {
         Some("build") => parse_build(&args[1..]),
         Some("auth") => parse_auth(args, env),
-        Some("inspect") => {
-            match parse_operand(&args[1..], INSPECT_USAGE, "'inspect' requires <DATA-DIR>")? {
-                None => Ok(Command::Help(INSPECT_USAGE)),
-                Some(dir) => Ok(Command::Inspect(PathBuf::from(dir))),
-            }
-        }
-        Some("stats") => {
-            match parse_operand(&args[1..], STATS_USAGE, "'stats' requires <HOST:PORT>")? {
-                None => Ok(Command::Help(STATS_USAGE)),
-                Some(addr) => Ok(Command::Stats(addr)),
-            }
-        }
+        Some("inspect") => parse_inspect(args),
+        Some("stats") => parse_stats(args, env),
         None | Some("-h" | "--help") => Ok(Command::Help(USAGE)),
         Some("-V" | "--version") => Ok(Command::Version),
         Some(other) => Err(format!("unknown command '{other}'\n\n{USAGE}")),
@@ -209,7 +214,7 @@ fn parse_build(args: &[String]) -> Result<Command, String> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut name = "default".to_owned();
-    let mut config = VamanaConfig::default();
+    let mut opts = BuildOptions::default();
 
     let mut i = 0;
     while i < args.len() {
@@ -224,8 +229,10 @@ fn parse_build(args: &[String]) -> Result<Command, String> {
             "--input" => input = Some(PathBuf::from(value)),
             "--output" => output = Some(PathBuf::from(value)),
             "--name" => name.clone_from(value),
-            "--r" => config.r = parse_usize(value, flag)?,
-            "--l" => config.l_search = parse_usize(value, flag)?,
+            "--kind" => opts.kind = Some(value.clone()),
+            "--l" => opts.l = Some(parse_u32(value, flag)?),
+            "--server" => opts.server = ServerSpec { bin: PathBuf::from(value) },
+            "--r" => return Err("'--r' is gone: the server sets the graph degree".to_owned()),
             other => return Err(format!("unknown flag '{other}'\n\n{BUILD_USAGE}")),
         }
         i += 2;
@@ -240,22 +247,60 @@ fn parse_build(args: &[String]) -> Result<Command, String> {
         input,
         output,
         name,
-        config,
+        opts,
     }))
 }
 
-/// A command taking one operand: `Ok(None)` asks for its help.
-fn parse_operand(args: &[String], usage: &str, missing: &str) -> Result<Option<String>, String> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        return Ok(None);
-    }
-    args.first()
-        .cloned()
-        .map(Some)
-        .ok_or_else(|| format!("{missing}\n\n{usage}"))
+/// `inspect <DATA-DIR> [--server PATH]`.
+fn parse_inspect(args: &[String]) -> Result<Command, String> {
+    let Some((dir, mut f)) = operand_then_flags(args, INSPECT_USAGE, "'inspect' requires <DATA-DIR>", &["--server"], &[])? else {
+        return Ok(Command::Help(INSPECT_USAGE));
+    };
+    let server = f.take("--server").map_or_else(ServerSpec::default, |bin| ServerSpec { bin: PathBuf::from(bin) });
+    Ok(Command::Inspect { dir: PathBuf::from(dir), server })
 }
 
-fn parse_usize(s: &str, flag: &str) -> Result<usize, String> {
+/// `stats <HOST:PORT> [--user USER (--password-file FILE | --password-stdin)]`.
+fn parse_stats(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Result<Command, String> {
+    let Some((addr, mut f)) = operand_then_flags(
+        args,
+        STATS_USAGE,
+        "'stats' requires <HOST:PORT>",
+        &["--user", "--password-file"],
+        &["--password-stdin"],
+    )?
+    else {
+        return Ok(Command::Help(STATS_USAGE));
+    };
+    let login = match f.take("--user") {
+        Some(user) => Some(StatsLogin { user, password: f.password("stats", env)? }),
+        None if f.switch("--password-stdin") || f.take("--password-file").is_some() => {
+            return Err("a password needs --user".to_owned());
+        }
+        None => None,
+    };
+    Ok(Command::Stats { addr, login })
+}
+
+/// `<command> <OPERAND> [flags]`: `Ok(None)` asks for help.
+fn operand_then_flags(
+    args: &[String],
+    usage: &str,
+    missing: &str,
+    values: &[&'static str],
+    switches: &[&'static str],
+) -> Result<Option<(String, Flags)>, String> {
+    if args[1..].iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(None);
+    }
+    let operand = match args.get(1) {
+        Some(a) if !a.starts_with('-') => a.clone(),
+        _ => return Err(format!("{missing}\n\n{usage}")),
+    };
+    Ok(Flags::parse(args, 2, values, switches)?.map(|f| (operand, f)))
+}
+
+fn parse_u32(s: &str, flag: &str) -> Result<u32, String> {
     s.parse()
         .map_err(|_| format!("'{flag}' expects an integer, got '{s}'"))
 }
@@ -340,20 +385,20 @@ fn parse_auth(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Result
             store,
             admin_user: req("--admin-user")?,
             admin_tenant: req("--admin-tenant")?,
-            password: f.password(&name, env)?,
+            password: f.password(&format!("auth {name}"), env)?,
             argon2: f.argon2()?,
         },
         "create" => AuthCommand::UserCreate {
             store,
             user: req("--user")?,
             tenant: req("--tenant")?,
-            password: f.password(&name, env)?,
+            password: f.password(&format!("auth {name}"), env)?,
             argon2: f.argon2()?,
         },
         "passwd" => AuthCommand::UserPasswd {
             store,
             user: req("--user")?,
-            password: f.password(&name, env)?,
+            password: f.password(&format!("auth {name}"), env)?,
             argon2: f.argon2()?,
         },
         "delete" => AuthCommand::UserDelete {
@@ -401,7 +446,7 @@ impl Flags {
             }
             if !tok.starts_with('-') || tok == "-" {
                 return Err(format!(
-                    "unexpected argument at position {position}: auth commands take only flags; {PASSWORD_ARGV}"
+                    "unexpected argument at position {position}: only flags follow here; {PASSWORD_ARGV}"
                 ));
             }
             let name = tok.split_once('=').map_or(tok, |(n, _)| n);
@@ -411,7 +456,7 @@ impl Flags {
             let known = values.iter().chain(switches).find(|f| **f == name).copied();
             let Some(flag) = known else {
                 return Err(format!(
-                    "unknown flag at position {position}\n\nRun 'skeg-cli auth --help' for the flags of each command."
+                    "unknown flag at position {position}\n\nRun 'skeg-cli <COMMAND> --help' for its flags."
                 ));
             };
             if name.len() != tok.len() {
@@ -463,7 +508,7 @@ impl Flags {
             }
             (None, false) => {
                 return Err(format!(
-                    "'auth {name}' requires --password-file or --password-stdin"
+                    "'{name}' requires --password-file or --password-stdin"
                 ));
             }
         };

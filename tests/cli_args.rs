@@ -53,19 +53,20 @@ fn build_help_is_printed_wherever_it_appears() {
     for args in [&["build", "--help"][..], &["build", "--input", "x", "-h"][..]] {
         let o = cli(args);
         assert!(o.status.success());
-        assert!(stdout(&o).starts_with("skeg-cli build - offline Vamana index builder"));
+        assert!(stdout(&o).starts_with("skeg-cli build - load a vector dataset into a new data directory"));
     }
 }
 
 #[test]
 fn build_argument_errors_keep_their_messages() {
-    let cases: [(&[&str], &str); 6] = [
+    let cases: [(&[&str], &str); 7] = [
+        (&["build", "--r", "64"], "skeg-cli: '--r' is gone: the server sets the graph degree\n"),
         (&["build", "--input"], "skeg-cli: missing value for '--input'\n"),
         (&["build", "--bogus", "1"], "skeg-cli: unknown flag '--bogus'\n\nskeg-cli build"),
         (&["build", "--output", "o"], "skeg-cli: 'build' requires --input\n"),
         (&["build", "--input", "i"], "skeg-cli: 'build' requires --output\n"),
         (&["build", "--input", "i", "--output", "o", "--name", ""], "skeg-cli: --name must not be empty\n"),
-        (&["build", "--r", "x"], "skeg-cli: '--r' expects an integer, got 'x'\n"),
+        (&["build", "--l", "x"], "skeg-cli: '--l' expects an integer, got 'x'\n"),
     ];
     for (args, want) in cases {
         let o = cli(args);
