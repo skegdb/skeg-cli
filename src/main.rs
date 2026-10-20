@@ -57,20 +57,51 @@ fn run_build(b: &BuildArgs) -> Result<(), String> {
 
 /// The password is read and checked before anything touches the store.
 fn run_auth(cmd: &AuthCommand) -> Result<(), String> {
-    let source = match cmd {
-        AuthCommand::Init { password, .. }
-        | AuthCommand::UserCreate { password, .. }
-        | AuthCommand::UserPasswd { password, .. } => Some(password),
-        AuthCommand::UserDelete { .. }
-        | AuthCommand::UserList { .. }
-        | AuthCommand::Verify { .. } => None,
+    use skeg_cli::auth::store;
+    let secret = |src| read_secret(src).map_err(|e| format!("auth: {e}"));
+    let done = |r: std::io::Result<()>, what: String| {
+        r.map_err(|e| format!("auth: {e}"))?;
+        eprintln!("{what}; restart the server to apply it");
+        Ok(())
     };
-    let password = source
-        .map(read_secret)
-        .transpose()
-        .map_err(|e| format!("auth: {e}"))?;
-    drop(password);
-    Err("auth store operations are not available in this build".to_owned())
+    match cmd {
+        AuthCommand::Init { store: path, admin_user, admin_tenant, password, argon2 } => {
+            let pw = secret(password)?;
+            store::init(path, admin_user, admin_tenant, &pw, argon2).map_err(|e| format!("auth: {e}"))?;
+            eprintln!(
+                "created {} with {admin_user:?} in tenant {admin_tenant:?}; start the server with \
+                 --tenant-auth {} --admin-tenant {admin_tenant}",
+                path.display(),
+                path.display()
+            );
+            Ok(())
+        }
+        AuthCommand::UserCreate { store: path, user, tenant, password, argon2 } => {
+            let pw = secret(password)?;
+            done(store::create(path, user, tenant, &pw, argon2), format!("created {user:?} in tenant {tenant:?}"))
+        }
+        AuthCommand::UserPasswd { store: path, user, password, argon2 } => {
+            let pw = secret(password)?;
+            done(store::passwd(path, user, &pw, argon2), format!("password of {user:?} replaced"))
+        }
+        AuthCommand::UserDelete { store: path, user } => done(store::delete(path, user), format!("deleted {user:?}")),
+        AuthCommand::UserList { store: path, tenant, json } => {
+            let logins = store::list(path, tenant.as_deref()).map_err(|e| format!("auth: {e}"))?;
+            if *json {
+                println!("{}", serde_json::to_string(&logins).map_err(|e| format!("auth: {e}"))?);
+            } else {
+                for l in &logins {
+                    println!("{} tenant={}", l.user, l.tenant);
+                }
+            }
+            Ok(())
+        }
+        AuthCommand::Verify { store: path } => {
+            let (users, tenants) = store::verify(path).map_err(|e| format!("auth: {e}"))?;
+            println!("ok: {users} users in {tenants} tenants");
+            Ok(())
+        }
+    }
 }
 
 fn run_inspect(dir: &Path, server: &ServerSpec) -> Result<(), String> {

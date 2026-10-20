@@ -672,9 +672,9 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-/// The stage after the password: store operations are not part of this
-/// build, so reaching it means the password was read and accepted.
-const NEXT_STAGE: &str = "auth store operations are not available in this build";
+/// The stage after the password: the store is absent here, so reaching its
+/// refusal means the password was read and accepted.
+const NEXT_STAGE: &str = "create it with 'auth init'";
 
 fn passwd_stdin(store: &Path) -> Vec<String> {
     argv(&[
