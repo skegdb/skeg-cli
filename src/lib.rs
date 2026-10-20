@@ -20,6 +20,7 @@
 //! <output>/shard-0/vindex-<name>/vectors.bin
 //! ```
 
+pub mod backup;
 pub mod inspect;
 pub mod stats;
 

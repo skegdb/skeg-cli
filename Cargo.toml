@@ -23,6 +23,11 @@ path = "src/main.rs"
 skeg-vector = "0.1.1"
 skeg-resp3 = "0.1.1"
 bytes = "1"
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
