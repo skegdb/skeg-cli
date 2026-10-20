@@ -26,6 +26,9 @@ pub mod backup;
 pub mod inspect;
 pub mod stats;
 
+// Kani harnesses; empty outside `cargo kani`.
+mod proofs;
+
 use std::io;
 use std::path::Path;
 
