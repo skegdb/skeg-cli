@@ -1,9 +1,12 @@
 //! Command-line parsing: argv to a [`Command`], or a usage error ready to
 //! print. Nothing here touches the filesystem or the network.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use skeg_vector::VamanaConfig;
+
+use crate::auth::secret::SecretSource;
 
 pub const USAGE: &str = concat!(
     "skeg-cli ",
@@ -18,6 +21,7 @@ COMMANDS:
     inspect    Walk a data directory and report VINDEXes and sizes.
     stats      Fetch SKEG.STATS / SKEG.SHARDS / SKEG.VINDEX.LIST from a
                running skeg-resp3 server.
+    auth       Manage the logins of an auth store offline.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -75,6 +79,33 @@ to its admin tenant. A refusal is reported as admin access required,
 apart from a server that cannot be reached.
 ";
 
+pub const AUTH_USAGE: &str = "\
+skeg-cli auth - manage the logins of an auth store offline
+
+USAGE:
+    skeg-cli auth init --store <AUTH> --admin-user <USER> --admin-tenant <TENANT> <PASSWORD> [COST]
+    skeg-cli auth user create --store <AUTH> --user <USER> --tenant <TENANT> <PASSWORD> [COST]
+    skeg-cli auth user passwd --store <AUTH> --user <USER> <PASSWORD> [COST]
+    skeg-cli auth user delete --store <AUTH> --user <USER>
+    skeg-cli auth user list --store <AUTH> [--tenant <TENANT>] [--json]
+    skeg-cli auth verify --store <AUTH>
+
+PASSWORD, exactly one of:
+    --password-file <FILE>   A regular file private to its owner (0600), not
+                             a symlink; one trailing newline is dropped
+    --password-stdin         Piped stdin, same rules
+A password is never taken from argv or from the environment; at most
+64 KiB, never empty.
+
+COST, each optional (default: the library's Argon2id cost):
+    --argon2-memory-kib <KIB>
+    --argon2-iterations <N>
+    --argon2-parallelism <N>
+
+The server must be stopped; new credentials take effect at its restart.
+Flag values cannot start with '-'.
+";
+
 /// What the command line asks for.
 #[derive(Debug)]
 pub enum Command {
@@ -84,7 +115,59 @@ pub enum Command {
     Build(BuildArgs),
     Inspect(PathBuf),
     Stats(String),
+    Auth(AuthCommand),
 }
+
+/// An `auth` operation on the store at `store`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthCommand {
+    Init {
+        store: PathBuf,
+        admin_user: String,
+        admin_tenant: String,
+        password: SecretSource,
+        argon2: Argon2Args,
+    },
+    UserCreate {
+        store: PathBuf,
+        user: String,
+        tenant: String,
+        password: SecretSource,
+        argon2: Argon2Args,
+    },
+    UserPasswd {
+        store: PathBuf,
+        user: String,
+        password: SecretSource,
+        argon2: Argon2Args,
+    },
+    UserDelete {
+        store: PathBuf,
+        user: String,
+    },
+    UserList {
+        store: PathBuf,
+        tenant: Option<String>,
+        json: bool,
+    },
+    Verify {
+        store: PathBuf,
+    },
+}
+
+/// Argon2 cost given on the command line; `None` keeps the default.
+/// Validated by the hashing library before any write, not here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Argon2Args {
+    pub memory_kib: Option<u32>,
+    pub iterations: Option<u32>,
+    pub parallelism: Option<u32>,
+}
+
+/// The environment variable a password is sometimes expected in. It is
+/// never read; an auth command taking a password refuses to run while it
+/// is set, so the operator does not believe it was used.
+pub const PASSWORD_ENV: &str = "SKEG_PASSWORD";
 
 #[derive(Debug)]
 pub struct BuildArgs {
@@ -94,14 +177,16 @@ pub struct BuildArgs {
     pub config: VamanaConfig,
 }
 
-/// Parse argv without the program name.
+/// Parse argv without the program name; `env` looks up an environment
+/// variable.
 ///
 /// # Errors
 ///
 /// A usage error, as the message to print.
-pub fn parse(args: &[String]) -> Result<Command, String> {
+pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Result<Command, String> {
     match args.first().map(String::as_str) {
         Some("build") => parse_build(&args[1..]),
+        Some("auth") => parse_auth(args, env),
         Some("inspect") => {
             match parse_operand(&args[1..], INSPECT_USAGE, "'inspect' requires <DATA-DIR>")? {
                 None => Ok(Command::Help(INSPECT_USAGE)),
@@ -173,4 +258,237 @@ fn parse_operand(args: &[String], usage: &str, missing: &str) -> Result<Option<S
 fn parse_usize(s: &str, flag: &str) -> Result<usize, String> {
     s.parse()
         .map_err(|_| format!("'{flag}' expects an integer, got '{s}'"))
+}
+
+const PASSWORD_ARGV: &str = "a password is never taken from the command line: \
+     use --password-file FILE (mode 0600) or --password-stdin";
+
+const PASSWORD_FLAGS: [&str; 2] = ["--password-file", "--password-stdin"];
+const COST_FLAGS: [&str; 3] = [
+    "--argon2-memory-kib",
+    "--argon2-iterations",
+    "--argon2-parallelism",
+];
+
+/// `auth ...`: `args` is the whole argv, so positions in messages count
+/// from the first argument. No message echoes an argument that is not a
+/// known flag name: any of them could be a misplaced password.
+fn parse_auth(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Result<Command, String> {
+    let help = |a: Option<&String>| a.is_none_or(|a| a == "-h" || a == "--help");
+    let (op, rest) = match args.get(1).map(String::as_str) {
+        _ if help(args.get(1)) => return Ok(Command::Help(AUTH_USAGE)),
+        Some("init") => ("init", 2),
+        Some("verify") => ("verify", 2),
+        Some("user") => match args.get(2).map(String::as_str) {
+            _ if help(args.get(2)) => return Ok(Command::Help(AUTH_USAGE)),
+            Some(op @ ("create" | "passwd" | "delete" | "list")) => (op, 3),
+            _ => return Err(unknown_auth_command(3)),
+        },
+        _ => return Err(unknown_auth_command(2)),
+    };
+    let (values, switches): (&[&str], &[&str]) = match op {
+        "init" => (
+            &[
+                "--store",
+                "--admin-user",
+                "--admin-tenant",
+                "--password-file",
+                "--argon2-memory-kib",
+                "--argon2-iterations",
+                "--argon2-parallelism",
+            ],
+            &["--password-stdin"],
+        ),
+        "create" => (
+            &[
+                "--store",
+                "--user",
+                "--tenant",
+                "--password-file",
+                "--argon2-memory-kib",
+                "--argon2-iterations",
+                "--argon2-parallelism",
+            ],
+            &["--password-stdin"],
+        ),
+        "passwd" => (
+            &[
+                "--store",
+                "--user",
+                "--password-file",
+                "--argon2-memory-kib",
+                "--argon2-iterations",
+                "--argon2-parallelism",
+            ],
+            &["--password-stdin"],
+        ),
+        "delete" => (&["--store", "--user"], &[]),
+        "list" => (&["--store", "--tenant"], &["--json"]),
+        _ => (&["--store"], &[]),
+    };
+    let Some(mut f) = Flags::parse(args, rest, values, switches)? else {
+        return Ok(Command::Help(AUTH_USAGE));
+    };
+    let name = args[1..rest].join(" ");
+    let mut req = |flag: &str| {
+        f.take(flag)
+            .ok_or_else(|| format!("'auth {name}' requires {flag}"))
+    };
+    let store = PathBuf::from(req("--store")?);
+    let cmd = match op {
+        "init" => AuthCommand::Init {
+            store,
+            admin_user: req("--admin-user")?,
+            admin_tenant: req("--admin-tenant")?,
+            password: f.password(&name, env)?,
+            argon2: f.argon2()?,
+        },
+        "create" => AuthCommand::UserCreate {
+            store,
+            user: req("--user")?,
+            tenant: req("--tenant")?,
+            password: f.password(&name, env)?,
+            argon2: f.argon2()?,
+        },
+        "passwd" => AuthCommand::UserPasswd {
+            store,
+            user: req("--user")?,
+            password: f.password(&name, env)?,
+            argon2: f.argon2()?,
+        },
+        "delete" => AuthCommand::UserDelete {
+            store,
+            user: req("--user")?,
+        },
+        "list" => AuthCommand::UserList {
+            store,
+            tenant: f.take("--tenant"),
+            json: f.switch("--json"),
+        },
+        _ => AuthCommand::Verify { store },
+    };
+    Ok(Command::Auth(cmd))
+}
+
+fn unknown_auth_command(position: usize) -> String {
+    format!("unknown auth command at position {position}\n\n{AUTH_USAGE}")
+}
+
+/// The flags of one auth operation, each given at most once.
+struct Flags {
+    values: Vec<(&'static str, String)>,
+    switches: Vec<&'static str>,
+}
+
+impl Flags {
+    /// `Ok(None)` asks for help. Parsing starts at `args[from]`.
+    fn parse(
+        args: &[String],
+        from: usize,
+        values: &[&'static str],
+        switches: &[&'static str],
+    ) -> Result<Option<Self>, String> {
+        let mut out = Self {
+            values: Vec::new(),
+            switches: Vec::new(),
+        };
+        let mut i = from;
+        while i < args.len() {
+            let tok = args[i].as_str();
+            let position = i + 1;
+            if tok == "-h" || tok == "--help" {
+                return Ok(None);
+            }
+            if !tok.starts_with('-') || tok == "-" {
+                return Err(format!(
+                    "unexpected argument at position {position}: auth commands take only flags; {PASSWORD_ARGV}"
+                ));
+            }
+            let name = tok.split_once('=').map_or(tok, |(n, _)| n);
+            if name == "--password" || name == "-p" {
+                return Err(PASSWORD_ARGV.to_owned());
+            }
+            let known = values.iter().chain(switches).find(|f| **f == name).copied();
+            let Some(flag) = known else {
+                return Err(format!(
+                    "unknown flag at position {position}\n\nRun 'skeg-cli auth --help' for the flags of each command."
+                ));
+            };
+            if name.len() != tok.len() {
+                return Err(format!(
+                    "'{flag}' takes its value as the next argument, not after '='"
+                ));
+            }
+            let seen = out.switches.contains(&flag) || out.values.iter().any(|(f, _)| *f == flag);
+            if seen {
+                return Err(format!("'{flag}' given more than once"));
+            }
+            if switches.contains(&flag) {
+                out.switches.push(flag);
+                i += 1;
+                continue;
+            }
+            let value = match args.get(i + 1) {
+                Some(v) if !v.starts_with('-') => v,
+                _ => return Err(format!("missing value for '{flag}'")),
+            };
+            if value.is_empty() {
+                return Err(format!("'{flag}' must not be empty"));
+            }
+            out.values.push((flag, value.clone()));
+            i += 2;
+        }
+        Ok(Some(out))
+    }
+
+    fn take(&mut self, flag: &str) -> Option<String> {
+        let at = self.values.iter().position(|(f, _)| *f == flag)?;
+        Some(self.values.remove(at).1)
+    }
+
+    fn switch(&self, flag: &str) -> bool {
+        self.switches.contains(&flag)
+    }
+
+    fn password(
+        &mut self,
+        name: &str,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<SecretSource, String> {
+        let source = match (self.take(PASSWORD_FLAGS[0]), self.switch(PASSWORD_FLAGS[1])) {
+            (Some(path), false) => SecretSource::File(PathBuf::from(path)),
+            (None, true) => SecretSource::Stdin,
+            (Some(_), true) => {
+                return Err("give --password-file or --password-stdin, not both".to_owned());
+            }
+            (None, false) => {
+                return Err(format!(
+                    "'auth {name}' requires --password-file or --password-stdin"
+                ));
+            }
+        };
+        if env(PASSWORD_ENV).is_some() {
+            return Err(format!(
+                "{PASSWORD_ENV} is set, and is never read: unset it and use \
+                 --password-file or --password-stdin"
+            ));
+        }
+        Ok(source)
+    }
+
+    fn argon2(&mut self) -> Result<Argon2Args, String> {
+        let mut cost = |flag: &str| {
+            self.take(flag)
+                .map(|v| {
+                    v.parse::<u32>()
+                        .map_err(|_| format!("'{flag}' expects an unsigned 32-bit integer"))
+                })
+                .transpose()
+        };
+        Ok(Argon2Args {
+            memory_kib: cost(COST_FLAGS[0])?,
+            iterations: cost(COST_FLAGS[1])?,
+            parallelism: cost(COST_FLAGS[2])?,
+        })
+    }
 }

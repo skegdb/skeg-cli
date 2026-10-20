@@ -6,7 +6,8 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use skeg_cli::args::{self, BuildArgs, Command};
+use skeg_cli::args::{self, AuthCommand, BuildArgs, Command};
+use skeg_cli::auth::secret::read_secret;
 use skeg_cli::{BuildStats, build_index, inspect, stats};
 
 fn main() -> ExitCode {
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    match args::parse(args)? {
+    match args::parse(args, &|k| std::env::var_os(k))? {
         Command::Help(text) => {
             print!("{text}");
             Ok(())
@@ -33,6 +34,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Command::Build(b) => run_build(&b),
         Command::Inspect(dir) => run_inspect(&dir),
         Command::Stats(addr) => run_stats(&addr),
+        Command::Auth(cmd) => run_auth(&cmd),
     }
 }
 
@@ -59,6 +61,24 @@ fn run_build(b: &BuildArgs) -> Result<(), String> {
         output.display()
     );
     Ok(())
+}
+
+/// The password is read and checked before anything touches the store.
+fn run_auth(cmd: &AuthCommand) -> Result<(), String> {
+    let source = match cmd {
+        AuthCommand::Init { password, .. }
+        | AuthCommand::UserCreate { password, .. }
+        | AuthCommand::UserPasswd { password, .. } => Some(password),
+        AuthCommand::UserDelete { .. }
+        | AuthCommand::UserList { .. }
+        | AuthCommand::Verify { .. } => None,
+    };
+    let password = source
+        .map(read_secret)
+        .transpose()
+        .map_err(|e| format!("auth: {e}"))?;
+    drop(password);
+    Err("auth store operations are not available in this build".to_owned())
 }
 
 fn run_inspect(dir: &Path) -> Result<(), String> {
