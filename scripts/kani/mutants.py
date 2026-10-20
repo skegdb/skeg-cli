@@ -4,6 +4,8 @@
     python3 scripts/kani/mutants.py [name...]
 
 Each case names, before it runs, the exact set of assertions that must fail.
+Kani assumes an assertion after checking it, so on one path only the first
+failing assertion is reported: a later one fails only on other paths.
 Cases run one at a time through run.py, which backs the file up, mutates it,
 verifies, restores it with cp and checks the restore with cmp.
 """
@@ -22,19 +24,19 @@ MUTANTS = [
      ["an accepted path has no empty, . or .. component", PATH_SPEC]),
     ("nul-allowed", "path_rules", MANIFEST,
      "b < 0x20 || b == 0x7f", "b < 0x00 || b == 0x7f",
-     ["an accepted path has no NUL", PATH_SPEC]),
+     ["an accepted path has no NUL"]),
     ("auth-prefix-allowed", "path_rules_under_auth", MANIFEST,
      "Kind::File => path == AUTH_STORE.as_bytes() ||", 'Kind::File => path.starts_with(b"auth/auth") ||',
      [PATH_SPEC]),
     ("duplicate-allowed", "order_is_strictly_increasing", MANIFEST,
      "std::cmp::Ordering::Equal => Err(OrderRule::Duplicate),", "std::cmp::Ordering::Equal => Ok(()),",
-     ["a duplicate is refused", "accepted iff every pair is in strictly increasing order"]),
+     ["a duplicate is refused"]),
     ("files-limit-raised", "restricted_limits_only_tighten", LIMITS,
      "if max_files > MAX_FILES {", "if max_files > MAX_FILES + 1 {",
      ["restricted never raises a limit"]),
     ("total-wraps", "total_size_overflow_is_detected", MANIFEST,
      "|acc, size| acc.checked_add(size)", "|acc, size| Some(acc.wrapping_add(size))",
-     ["a total that fits is exact", "overflow is reported iff the sum exceeds u64"]),
+     ["a total that fits is exact"]),
     ("auth-group-allowed", "bundle_mode_rules", MANIFEST,
      'path.starts_with("auth/") && mode & 0o077 != 0', 'path.starts_with("auth/") && mode & 0o007 != 0',
      ["an auth file mode is accepted iff owner-only within 0777"]),
@@ -49,8 +51,7 @@ MUTANTS = [
      ["an input is refused iff it exceeds 64 KiB"]),
     ("all-newlines-stripped", "secret_newline_and_empty", SECRET,
      "    if raw.last() == Some(&b'\\n') {", "    while raw.last() == Some(&b'\\n') {",
-     ["only one trailing newline is dropped", "at most one byte is removed",
-      "refused iff empty after one newline is dropped"]),
+     ["only one trailing newline is dropped", "refused iff empty after one newline is dropped"]),
     ("last-nul-ends-name", "name_field_total", ARCHIVE,
      "let end = field.iter().position(|&b| b == 0)", "let end = field.iter().rposition(|&b| b == 0)",
      ["a name is accepted only with zeros after its end", "the name is the bytes before the first NUL"]),
