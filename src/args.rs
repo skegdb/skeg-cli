@@ -375,14 +375,14 @@ fn unknown_auth_command(position: usize) -> String {
 }
 
 /// The flags of one auth operation, each given at most once.
-pub(crate) struct Flags {
-    pub(crate) values: Vec<(&'static str, String)>,
-    pub(crate) switches: Vec<&'static str>,
+struct Flags {
+    values: Vec<(&'static str, String)>,
+    switches: Vec<&'static str>,
 }
 
 impl Flags {
     /// `Ok(None)` asks for help. Parsing starts at `args[from]`.
-    pub(crate) fn parse(
+    fn parse(
         args: &[String],
         from: usize,
         values: &[&'static str],

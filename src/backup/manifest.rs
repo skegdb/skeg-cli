@@ -285,71 +285,113 @@ fn invalid(path: &str, reason: &'static str) -> BackupError {
     }
 }
 
-pub(crate) fn check_path(path: &str, kind: Kind, limits: &Limits) -> Result<(), BackupError> {
-    if path.len() > limits.max_path_bytes() {
-        return Err(BackupError::PathTooLong {
+fn check_path(path: &str, kind: Kind, limits: &Limits) -> Result<(), BackupError> {
+    path_rule(path.as_bytes(), kind, limits.max_path_bytes()).map_err(|rule| match rule {
+        PathRule::TooLong => BackupError::PathTooLong {
             len: path.len(),
             limit: limits.max_path_bytes(),
-        });
+        },
+        PathRule::Invalid(reason) => invalid(path, reason),
+    })
+}
+
+/// Why a path is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PathRule {
+    TooLong,
+    Invalid(&'static str),
+}
+
+/// The path rules on the bytes of a path; `/` is ASCII, so splitting the
+/// bytes splits the string.
+pub(crate) fn path_rule(path: &[u8], kind: Kind, max_path_bytes: usize) -> Result<(), PathRule> {
+    let invalid = |reason| Err(PathRule::Invalid(reason));
+    if path.len() > max_path_bytes {
+        return Err(PathRule::TooLong);
     }
     if path.is_empty() {
-        return Err(invalid(path, "empty path"));
+        return invalid("empty path");
     }
-    if path.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') {
-        return Err(invalid(path, "control character or backslash"));
+    if path.iter().any(|&b| b < 0x20 || b == 0x7f || b == b'\\') {
+        return invalid("control character or backslash");
     }
-    if path.starts_with('/') {
-        return Err(invalid(path, "absolute path"));
+    if path[0] == b'/' {
+        return invalid("absolute path");
     }
     let mut components = 0usize;
-    for c in path.split('/') {
+    for c in path.split(|&b| b == b'/') {
         if c.is_empty() {
-            return Err(invalid(path, "empty component"));
+            return invalid("empty component");
         }
-        if c == "." {
-            return Err(invalid(path, "current-directory component"));
+        if c == b"." {
+            return invalid("current-directory component");
         }
-        if c == ".." {
-            return Err(invalid(path, "parent component"));
+        if c == b".." {
+            return invalid("parent component");
         }
         components += 1;
     }
-    let root = path.split('/').next().unwrap_or_default();
-    if root != "data" && root != "auth" {
-        return Err(invalid(path, "outside data/ and auth/"));
+    let root = path.split(|&b| b == b'/').next().unwrap_or_default();
+    if root != b"data" && root != b"auth" {
+        return invalid("outside data/ and auth/");
     }
     if kind == Kind::File && components < 2 {
-        return Err(invalid(path, "a file in place of a root directory"));
+        return invalid("a file in place of a root directory");
     }
-    if root == "auth" {
+    if root == b"auth" {
         let allowed = match kind {
-            Kind::Dir => path == "auth",
-            Kind::File => path == AUTH_STORE || path == AUTH_QUOTAS,
+            Kind::Dir => path == b"auth",
+            Kind::File => path == AUTH_STORE.as_bytes() || path == AUTH_QUOTAS.as_bytes(),
         };
         if !allowed {
-            return Err(invalid(path, "auth/ holds only auth.kdb and its quotas"));
+            return invalid("auth/ holds only auth.kdb and its quotas");
         }
     }
     Ok(())
 }
 
-pub(crate) fn check_mode(mode: u32) -> Result<(), BackupError> {
+/// Why a declared mode is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModeRule {
+    /// Bits beyond 0777.
+    BeyondPermissions,
+    /// Group or other bits on a file under `auth/`.
+    Shared,
+}
+
+/// A directory's mode: within 0777.
+pub(crate) fn dir_mode_rule(mode: u32) -> Result<(), ModeRule> {
     if mode > 0o777 {
-        return Err(field("mode", format!("{mode:o} has bits beyond 0777")));
+        return Err(ModeRule::BeyondPermissions);
     }
     Ok(())
 }
 
 /// A file's mode: within 0777, and private to its owner under `auth/`.
-pub(crate) fn check_file_mode(path: &str, mode: u32) -> Result<(), BackupError> {
-    check_mode(mode)?;
+pub(crate) fn file_mode_rule(path: &str, mode: u32) -> Result<(), ModeRule> {
+    dir_mode_rule(mode)?;
     if path.starts_with("auth/") && mode & 0o077 != 0 {
-        return Err(field(
-            "mode",
-            format!("{path} must not be group or world accessible"),
-        ));
+        return Err(ModeRule::Shared);
     }
     Ok(())
+}
+
+fn mode_error(path: &str, mode: u32, rule: ModeRule) -> BackupError {
+    match rule {
+        ModeRule::BeyondPermissions => field("mode", format!("{mode:o} has bits beyond 0777")),
+        ModeRule::Shared => field(
+            "mode",
+            format!("{path} must not be group or world accessible"),
+        ),
+    }
+}
+
+fn check_mode(mode: u32) -> Result<(), BackupError> {
+    dir_mode_rule(mode).map_err(|rule| mode_error("", mode, rule))
+}
+
+fn check_file_mode(path: &str, mode: u32) -> Result<(), BackupError> {
+    file_mode_rule(path, mode).map_err(|rule| mode_error(path, mode, rule))
 }
 
 /// Sum of `sizes`, `None` if it does not fit in a `u64`.
@@ -359,18 +401,34 @@ pub(crate) fn checked_total(sizes: impl IntoIterator<Item = u64>) -> Option<u64>
         .try_fold(0u64, |acc, size| acc.checked_add(size))
 }
 
-pub(crate) fn check_order<'a>(prev: &mut Option<&'a str>, path: &'a str) -> Result<(), BackupError> {
+fn check_order<'a>(prev: &mut Option<&'a str>, path: &'a str) -> Result<(), BackupError> {
     if let Some(p) = *prev {
-        match p.as_bytes().cmp(path.as_bytes()) {
-            std::cmp::Ordering::Less => {}
-            std::cmp::Ordering::Equal => return Err(BackupError::DuplicatePath(path.to_string())),
-            std::cmp::Ordering::Greater => {
+        match order_rule(p.as_bytes(), path.as_bytes()) {
+            Ok(()) => {}
+            Err(OrderRule::Duplicate) => return Err(BackupError::DuplicatePath(path.to_string())),
+            Err(OrderRule::Unsorted) => {
                 return Err(BackupError::UnsortedPaths(path.to_string()));
             }
         }
     }
     *prev = Some(path);
     Ok(())
+}
+
+/// Why a path may not follow the previous one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrderRule {
+    Duplicate,
+    Unsorted,
+}
+
+/// `next` may follow `prev` only in strictly increasing byte order.
+pub(crate) fn order_rule(prev: &[u8], next: &[u8]) -> Result<(), OrderRule> {
+    match prev.cmp(next) {
+        std::cmp::Ordering::Less => Ok(()),
+        std::cmp::Ordering::Equal => Err(OrderRule::Duplicate),
+        std::cmp::Ordering::Greater => Err(OrderRule::Unsorted),
+    }
 }
 
 fn is_shard_dir(path: &str) -> bool {
