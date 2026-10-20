@@ -242,6 +242,36 @@ fn read_fbin_header(path: &Path) -> io::Result<(usize, usize, usize)> {
 
 /// Save a built index under `output` as a ready-to-serve data directory and
 /// report its on-disk sizes.
+/// Longest index name `build` accepts, in bytes. `vindex-<name>` must stay
+/// under the 255-byte file-name limit with room for the engine's suffixes.
+pub const MAX_INDEX_NAME_LEN: usize = 240;
+
+/// Refuse an index name that is not a plain file-name component: the same
+/// charset as the server (`[A-Za-z0-9._-]`, no `..`), 1 to
+/// [`MAX_INDEX_NAME_LEN`] bytes. The name becomes `vindex-<name>` under
+/// `--output`, so a separator or parent reference would write elsewhere.
+///
+/// # Errors
+///
+/// Returns `InvalidInput` when the name breaks the rule.
+pub fn check_index_name(name: &str) -> io::Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_INDEX_NAME_LEN
+        && name != "."
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("index name must be 1-{MAX_INDEX_NAME_LEN} bytes of [A-Za-z0-9._-] with no '..'"),
+        ))
+    }
+}
+
 fn finish_build(index: &VamanaIndex, output: &Path, name: &str) -> io::Result<BuildStats> {
     let shard_dir = output.join(SERVE_SHARD_DIR);
     let vindex_dir = shard_dir.join(format!("vindex-{name}"));
@@ -272,6 +302,7 @@ pub fn build_index_from(
     name: &str,
     config: &VamanaConfig,
 ) -> io::Result<BuildStats> {
+    check_index_name(name)?;
     if n == 0 || dim == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty dataset"));
     }
@@ -303,6 +334,7 @@ pub fn build_index(
     name: &str,
     config: &VamanaConfig,
 ) -> io::Result<BuildStats> {
+    check_index_name(name)?;
     let (byte_offset, n, dim) = read_header(input)?;
     if n == 0 || dim == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty dataset"));
