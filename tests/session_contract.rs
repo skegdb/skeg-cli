@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use skeg_cli::error::{ErrorCode, WriteOutcome};
-use skeg_cli::session::{Login, Secret, Session, Target, credentials};
+use skeg_cli::session::{Ack, Login, Secret, Session, Target, ack_batch, ack_ok, credentials};
 
 const HELLO_MAP: &[u8] = b"%2\r\n$6\r\nserver\r\n$4\r\nskeg\r\n$7\r\nversion\r\n$5\r\n0.8.0\r\n";
 const SENTINEL: &[u8] = b"pw-SENTINEL-3c9e";
@@ -117,7 +117,7 @@ fn a_lost_ack_is_unknown_and_the_write_is_sent_once() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("an unanswered write was confirmed");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("an unanswered write was confirmed");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
     drop(session);
     t.join().unwrap();
@@ -139,11 +139,11 @@ fn a_write_s_outcome_is_the_one_the_server_gave() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    assert_eq!(session.mutate(&[b"SET".as_slice(), b"k", b"v"]).unwrap().1, WriteOutcome::Confirmed);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a refused write was confirmed");
+    assert_eq!(session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).unwrap().1, WriteOutcome::Confirmed);
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a refused write was confirmed");
     assert_eq!(e.write_outcome, Some(WriteOutcome::Rejected), "{}", e.message);
     std::thread::sleep(target.timeout);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a write past the deadline was sent");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a write past the deadline was sent");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::Timeout, Some(WriteOutcome::NotSent)), "{}", e.message);
     drop(session);
     t.join().unwrap();
@@ -197,7 +197,7 @@ fn a_write_whose_answer_ends_in_eof_is_unknown_and_sent_once() {
     let target = Target { timeout: Duration::from_secs(5), ..target };
     let mut session = Session::open(&target, None).unwrap();
     let start = Instant::now();
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a write answered by EOF was confirmed");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a write answered by EOF was confirmed");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
     assert!(start.elapsed() < Duration::from_secs(2), "the EOF was not seen before the deadline");
     t.join().unwrap();
@@ -243,11 +243,141 @@ fn a_set_answered_with_anything_but_ok_is_not_confirmed() {
             frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
         });
         let mut session = Session::open(&target, None).unwrap();
-        let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a SET answered out of shape was confirmed");
+        let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a SET answered out of shape was confirmed");
         assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown), "{:?}: {}", String::from_utf8_lossy(reply), e.message);
         assert!(session.read(&[b"PING".as_slice()]).is_err(), "a desynchronized session sent again");
         drop(session);
         t.join().unwrap();
         assert_eq!(count.load(Ordering::SeqCst), 2, "{:?}: the session sent after an unrelated answer", String::from_utf8_lossy(reply));
     }
+}
+
+/// A peer that answers HELLO, then each request with the next of `replies`
+/// (raw bytes, possibly in pieces of `piece` bytes), then reads until closed.
+fn answering(replies: Vec<Vec<u8>>, piece: usize) -> (Target, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+    peer(move |s, f| {
+        let mut buf = Vec::new();
+        f.next_frame(s, &mut buf);
+        s.write_all(HELLO_MAP).unwrap();
+        for r in replies {
+            if !f.next_frame(s, &mut buf) {
+                return;
+            }
+            for chunk in r.chunks(piece.max(1)) {
+                if s.write_all(chunk).and_then(|()| s.flush()).is_err() {
+                    return;
+                }
+            }
+        }
+        frames_within(f, s, &mut buf, usize::MAX, Duration::from_millis(500));
+    })
+}
+
+fn bulk(n: usize) -> Vec<u8> {
+    let mut b = format!("${n}\r\n").into_bytes();
+    b.resize(b.len() + n, b'x');
+    b.extend_from_slice(b"\r\n");
+    b
+}
+
+/// The bound is on a frame's wire bytes: exactly the bound is returned, one
+/// byte more is refused without a frame, for a bulk and for an aggregate,
+/// and a header that names a length past it is refused before its payload.
+#[test]
+fn the_reply_bound_holds_to_the_byte() {
+    const CAP: usize = 1024;
+    let exact = bulk(CAP - "$1013\r\n\r\n".len());
+    assert_eq!(exact.len(), CAP);
+    let mut over = exact.clone();
+    over.insert(exact.len() - 2, b'x');
+    over.splice(1..5, *b"1014");
+    let mut agg = b"*2\r\n".to_vec();
+    agg.extend(bulk(500));
+    agg.extend(bulk(CAP - agg.len() - "$000\r\n\r\n".len() + 3));
+    for (what, reply, ok) in [("bulk at the bound", exact, true), ("bulk one past", over, false), ("aggregate", agg, true)] {
+        let len = reply.len();
+        let (target, _, t) = answering(vec![reply], 97);
+        let mut session = Session::open_bounded(&target, None, CAP).unwrap();
+        let r = session.read(&[b"GET".as_slice(), b"k"]);
+        assert_eq!(r.is_ok(), ok, "{what} ({len} bytes): {r:?}");
+        drop(session);
+        t.join().unwrap();
+    }
+    let (target, _, t) = answering(vec![b"$999999\r\n".to_vec()], 1);
+    let mut session = Session::open_bounded(&target, None, CAP).unwrap();
+    let start = Instant::now();
+    assert!(session.read(&[b"GET".as_slice(), b"k"]).is_err());
+    assert!(start.elapsed() < Duration::from_millis(300), "the oversized header waited for its payload");
+    drop(session);
+    t.join().unwrap();
+}
+
+/// A reply arriving in small pieces costs the scan its size, not its square:
+/// the work per wire byte stays the same as the reply grows 1x, 2x, 4x.
+#[test]
+fn a_reply_in_pieces_is_scanned_once() {
+    let mut per_byte = Vec::new();
+    for scale in [1usize, 2, 4] {
+        let n = 2000 * scale;
+        let mut reply = format!("*{n}\r\n").into_bytes();
+        for i in 0..n {
+            reply.extend(format!("$4\r\n{i:04}\r\n").bytes().take(10));
+        }
+        let len = reply.len();
+        let (target, _, t) = answering(vec![reply], 7);
+        let target = Target { timeout: Duration::from_secs(20), ..target };
+        let mut session = Session::open(&target, None).unwrap();
+        let before = session.scan_work();
+        session.read(&[b"LRANGE".as_slice(), b"k"]).unwrap();
+        per_byte.push((session.scan_work() - before) as f64 / len as f64);
+        drop(session);
+        t.join().unwrap();
+    }
+    assert!(per_byte.iter().all(|w| *w < 2.0), "scan work per byte {per_byte:?}");
+}
+
+/// A batch is confirmed only whole; a mixed answer is partial, a NOTDURABLE
+/// one applied but not durable, and neither leaves the session unusable.
+#[test]
+fn a_batch_and_a_durability_answer_keep_their_meaning() {
+    let mixed = b"*3\r\n+OK\r\n-ERR wrong kind\r\n+OK\r\n".to_vec();
+    let (target, count, t) = answering(vec![b"*2\r\n+OK\r\n+OK\r\n".to_vec(), mixed, b"-NOTDURABLE fsync failed\r\n".to_vec()], 5);
+    let mut session = Session::open(&target, None).unwrap();
+    let batch = |n| [b"MSET".as_slice()].into_iter().chain(std::iter::repeat_n(b"k".as_slice(), n)).collect::<Vec<_>>();
+    assert_eq!(session.mutate(&batch(2), &ack_batch(2, ack_ok)).unwrap().1, WriteOutcome::Confirmed);
+    let e = session.mutate(&batch(3), &ack_batch(3, ack_ok)).expect_err("a mixed batch was confirmed");
+    assert_eq!(e.code, ErrorCode::Partial, "{}", e.message);
+    assert!(e.message.contains("1 of 3"), "{}", e.message);
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a NOTDURABLE answer was confirmed");
+    assert_eq!((e.code, e.write_outcome), (ErrorCode::Partial, Some(WriteOutcome::Confirmed)), "{}", e.message);
+    assert!(session.usable());
+    assert_eq!(ack_ok(&skeg_resp3::Frame::Null), Ack::Unrelated);
+    drop(session);
+    t.join().unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+}
+
+/// A write cut short leaves the session unusable: the next request is
+/// refused without a byte sent.
+#[test]
+fn a_write_cut_short_ends_the_session() {
+    let (target, _, t) = peer(|s, f| {
+        let mut buf = Vec::new();
+        f.next_frame(s, &mut buf);
+        s.write_all(HELLO_MAP).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        let mut rest = Vec::new();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = s.read_to_end(&mut rest);
+        assert!(!rest.windows(4).any(|w| w == b"PING"), "a request was sent on a session cut short");
+    });
+    let mut session = Session::open(&target, None).unwrap();
+    let big = vec![b'v'; 32 << 20];
+    let e = session.mutate(&[b"SET".as_slice(), b"k", &big], &ack_ok).expect_err("a write cut short was confirmed");
+    assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown), "{}", e.message);
+    assert!(!session.usable());
+    let again = session.read(&[b"PING".as_slice()]).expect_err("a cut-short session sent again");
+    assert_eq!(again.write_outcome, Some(WriteOutcome::NotSent), "{}", again.message);
+    drop(session);
+    t.join().unwrap();
 }
