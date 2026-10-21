@@ -116,11 +116,11 @@ fn value(f: &KvFlags, command: &str) -> Result<Vec<u8>, CliError> {
     }
 }
 
-/// An Integer answer confirms; an error refuses (nothing changed).
+/// An Integer answer confirms; an error is judged by `write_error`.
 fn ack_integer(f: &Frame) -> Ack {
     match f {
         Frame::Integer(_) => Ack::Confirmed,
-        Frame::Error(e) => Ack::Rejected(e.clone()),
+        Frame::Error(e) => crate::batch::write_error(e),
         _ => Ack::Unrelated,
     }
 }
@@ -141,10 +141,11 @@ fn refused_before_any_key(e: &str) -> bool {
     e.contains("reserved payload namespace") || e.contains("wrong number of arguments") || crate::status::refused(e)
 }
 
-/// A value as a text line: escaped, `""` when empty.
-fn text_value(b: &[u8]) -> String {
+/// A value as a text line: quoted and escaped, `""` when empty, `base64:`
+/// when not UTF-8.
+pub(crate) fn text_value(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
-        Ok(s) => format!("\"{}\"", crate::output::cell(s).replace('"', "\\\"")),
+        Ok(s) => format!("\"{}\"", crate::output::cell(&s.replace('\\', "\\\\")).replace('"', "\\\"")),
         Err(_) => format!("base64:{}", crate::output::bytes(b)["data"].as_str().unwrap_or_default()),
     }
 }
@@ -277,7 +278,7 @@ pub fn get(s: &mut Session, key: &str) -> Result<Option<Vec<u8>>, CliError> {
 ///
 /// Refused, unknown outcome, the session failing.
 pub fn set(s: &mut Session, key: &str, value: &[u8]) -> Result<(), CliError> {
-    s.mutate(&[b"SET".as_slice(), key.as_bytes(), value], &crate::session::ack_ok).map(|_| ())
+    s.mutate(&[b"SET".as_slice(), key.as_bytes(), value], &crate::batch::ack_write_ok).map(|_| ())
 }
 
 /// APPEND: the value's new length.

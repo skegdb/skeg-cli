@@ -630,7 +630,7 @@ fn vector_batch_stops_after_a_group_with_an_unknown_item() {
 #[test]
 fn a_whole_batch_refusal_refuses_every_line_and_a_wrong_length_is_unknown() {
     let input = [put_line("1", &[1.0], None), put_line("2", &[1.0], None)].concat();
-    let (addr, _) = peer(vec![r("-ERR SKEG.VMSET: at most 4096 items\r\n")]);
+    let (addr, _) = peer(vec![r("-ERR SKEG.VMSET items: at most 4096, got 4097; send it in smaller pieces\r\n")]);
     let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
     assert_eq!((o.status.code(), statuses(&records(&o))), (Some(3), vec!["refused".to_owned(), "refused".to_owned()]));
     let (addr, _) = peer(vec![r("*1\r\n+OK\r\n")]);
@@ -651,7 +651,7 @@ fn a_vector_batch_line_that_vmset_would_change_does_not_parse() {
 #[test]
 fn a_group_refused_whole_does_not_stop_the_next() {
     let input: String = (0..4097).map(|i| put_line(&i.to_string(), &[1.0], None)).collect();
-    let (addr, rx) = peer(vec![r("-ERR SKEG.VMSET: at most 4096 items\r\n"), r("*1\r\n+OK\r\n")]);
+    let (addr, rx) = peer(vec![r("-ERR SKEG.VMSET items: at most 4096, got 4097; send it in smaller pieces\r\n"), r("*1\r\n+OK\r\n")]);
     let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
     assert_eq!(o.status.code(), Some(3));
     let s = records(&o);
@@ -786,4 +786,125 @@ fn manual_commands_against_the_named_binary() {
     assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(statuses(&records(&o)), ["refused", "applied", "applied"]);
     drop(guard);
+}
+
+// ── server faults are not refusals ───────────────────────────────────
+
+/// Faults the server has after a write may have reached a shard, and texts
+/// this CLI does not know: none says nothing was written.
+const FAULTS: [&str; 5] = [
+    "-ERR shard unavailable\r\n",
+    "-ERR storage error: disk full\r\n",
+    "-ERR storage error: vset failed: entity not found\r\n",
+    "-ERR vindex 'payloads' is registered but cannot be opened\r\n",
+    "-ERR a text no skeg sends yet\r\n",
+];
+
+#[test]
+fn a_single_write_answered_with_a_fault_is_unknown() {
+    let writes: [&[&str]; 5] = [
+        &["kv", "set", "k", "--value", "v"],
+        &["kv", "append", "k", "--value", "v"],
+        &["kv", "incr", "n"],
+        &["vector", "put", "idx", "1", "--vector", "[1]"],
+        &["vector", "delete", "idx", "1"],
+    ];
+    for fault in FAULTS {
+        for w in writes {
+            let (addr, _) = peer(vec![r(fault)]);
+            let o = cli(&addr, &[w, &["--json"]].concat(), None);
+            assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(6), Some("unknown")), "{w:?} on {fault:?}");
+        }
+    }
+}
+
+#[test]
+fn refusals_made_before_the_write_stay_refusals() {
+    let cases: [(&[&str], &str); 7] = [
+        (&["kv", "incr", "n"], "-ERR increment or decrement would overflow\r\n"),
+        (&["kv", "set", "k", "--value", "v"], "-BACKPRESSURE out of budget at the write: memory budget: no headroom\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR tenant disk quota exceeded: tenant 0x01 may hold 1 bytes, this write needs 1 more\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR SKEG.VSET payload bytes: at most 1, got 2; send it in smaller pieces\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR vector component 0 must be finite, got NaN\r\n"),
+        (&["vector", "delete", "idx", "1"], "-ERR id must be a non-negative u64\r\n"),
+    ];
+    for (w, refusal) in cases {
+        let (addr, _) = peer(vec![r(refusal)]);
+        let o = cli(&addr, &[w, &["--json"]].concat(), None);
+        assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(1), Some("rejected")), "{w:?} on {refusal:?}");
+    }
+}
+
+#[test]
+fn a_kv_batch_line_answered_with_a_fault_is_unknown_and_stops() {
+    let input = "{\"op\":\"delete\",\"key\":\"a\"}\n{\"op\":\"set\",\"key\":\"b\",\"value\":\"1\"}\n";
+    for fault in FAULTS {
+        let (addr, rx) = peer(vec![r(fault)]);
+        let o = cli(&addr, &["kv", "batch", "--from", "-", "--yes"], Some(input.as_bytes()));
+        assert_eq!(o.status.code(), Some(6), "{fault:?}: {}", String::from_utf8_lossy(&o.stdout));
+        assert_eq!(statuses(&records(&o)), ["unknown", "not_sent"], "{fault:?}");
+        assert_eq!(sent(&rx).len(), 1);
+    }
+}
+
+#[test]
+fn a_vmset_item_is_refused_only_by_a_known_refusal() {
+    let input = "{\"op\":\"put\",\"id\":\"1\",\"vector\":[1]}\n";
+    for fault in FAULTS {
+        let (addr, _) = peer(vec![Then::Reply(format!("*1\r\n{fault}").into_bytes())]);
+        let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+        assert_eq!((o.status.code(), statuses(&records(&o))), (Some(6), vec!["unknown".to_owned()]), "{fault:?}");
+    }
+    let (addr, _) = peer(vec![r("*1\r\n-BACKPRESSURE out of budget at the write: memory budget: no headroom\r\n")]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!((o.status.code(), statuses(&records(&o))), (Some(3), vec!["refused".to_owned()]));
+}
+
+/// `args` fed `lines` with a pause longer than the timeout before the last.
+fn slow_batch(addr: &str, args: &[&str], lines: &[&str]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
+    c.args(args).args(["--from", "-", "--timeout", "500", "--addr", addr, "--client-config", "/nonexistent/skeg-ux06/client.json"]);
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for (i, l) in lines.iter().enumerate() {
+        if i + 1 == lines.len() {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        }
+        stdin.write_all(l.as_bytes()).unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_batch_slower_than_the_timeout_is_not_cut_short() {
+    let (addr, rx) = peer(vec![r("+OK\r\n"), r("+OK\r\n")]);
+    let o = slow_batch(&addr, &["kv", "batch"], &["{\"op\":\"set\",\"key\":\"a\",\"value\":\"1\"}\n", "{\"op\":\"set\",\"key\":\"b\",\"value\":\"2\"}\n"]);
+    assert_eq!((o.status.code(), statuses(&records(&o))), (Some(0), vec!["applied".to_owned(), "applied".to_owned()]), "{}", String::from_utf8_lossy(&o.stdout));
+    assert_eq!(sent(&rx).len(), 2);
+
+    // A group goes out once its input ends: after the first timeout.
+    let (addr, _) = peer(vec![r("*1\r\n+OK\r\n")]);
+    let o = slow_batch(&addr, &["vector", "batch", "idx"], &["", "{\"op\":\"put\",\"id\":\"1\",\"vector\":[1]}\n"]);
+    assert_eq!((o.status.code(), statuses(&records(&o))), (Some(0), vec!["applied".to_owned()]), "{}", String::from_utf8_lossy(&o.stdout));
+}
+
+#[test]
+fn search_text_keeps_binary_payloads_apart() {
+    let reply = b"*9\r\n$1\r\n1\r\n,0.5\r\n$2\r\n\xff\xfe\r\n$1\r\n2\r\n,0.4\r\n$2\r\n\xef\xbf\r\n$1\r\n3\r\n,0.3\r\n$6\r\n(none)\r\n".to_vec();
+    let (addr, _) = peer(vec![Then::Reply(reply)]);
+    let o = cli(&addr, &["vector", "search", "idx", "--vector", "[1]", "--k", "3", "--with-payload"], None);
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert!(text.contains("\tbase64://4=\n") && text.contains("\tbase64:778=\n"), "{text}");
+    assert!(text.contains("\t\"(none)\"\n"), "a payload reading (none) is not an absent one: {text}");
+}
+
+#[test]
+fn text_values_escape_the_backslash() {
+    let (addr, _) = peer(vec![Then::Reply(bulk(b"a\nb"))]);
+    let newline = cli(&addr, &["kv", "get", "k"], None).stdout;
+    let (addr, _) = peer(vec![Then::Reply(bulk(b"a\\nb"))]);
+    let backslash_n = cli(&addr, &["kv", "get", "k"], None).stdout;
+    assert_ne!(newline, backslash_n);
 }

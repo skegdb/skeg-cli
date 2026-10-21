@@ -10,6 +10,7 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use skeg_resp3::Frame;
@@ -94,7 +95,7 @@ impl Report {
         self.emit(&summary);
         let code = if self.unknown > 0 {
             ErrorCode::WriteUnknown as u8
-        } else if self.parse_error.is_some() || self.write_failed {
+        } else if self.parse_error.is_some() || self.write_failed || self.not_sent > 0 {
             ErrorCode::Operational as u8
         } else if self.denied {
             ErrorCode::Denied as u8
@@ -193,12 +194,57 @@ fn unbase64(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// A refusal the server makes for one item before writing it: dimension,
-/// quota, an absent index, a bad argument. Anything else (storage, an
-/// unavailable shard, a text not known) leaves the item's outcome unknown.
-fn item_refused(e: &str) -> bool {
-    const REFUSALS: [&str; 9] = ["dim mismatch", "dims, index has", "quota exceeded", "not found", "must be", "finite", "wrong number", "payload", "at most"];
-    REFUSALS.iter().any(|r| e.contains(r)) || crate::status::refused(e)
+/// What an error answer to one write says of it. Refused only in the forms
+/// the server sends before writing: admission, the request's own mistakes,
+/// authority. A fault after the write may have reached a shard (storage, an
+/// unavailable shard), and a text not known here, leave it unknown.
+pub(crate) fn write_error(e: &str) -> Ack {
+    if e.starts_with("NOTDURABLE") {
+        Ack::NotDurable(e.to_owned())
+    } else if refused_before_write(e) {
+        Ack::Rejected(e.to_owned())
+    } else {
+        Ack::Uncertain(e.to_owned())
+    }
+}
+
+/// `+OK` confirms a write; an error is judged by `write_error`.
+pub(crate) fn ack_write_ok(f: &Frame) -> Ack {
+    match f {
+        Frame::Simple(s) if s == "OK" => Ack::Confirmed,
+        Frame::Error(e) => write_error(e),
+        _ => Ack::Unrelated,
+    }
+}
+
+fn refused_before_write(e: &str) -> bool {
+    const CODES: [&str; 3] = ["BACKPRESSURE ", "CROSSSLOT ", "WRONGTYPE "];
+    const ERR: [&str; 14] = [
+        "wrong number of arguments",
+        "value is not an integer or out of range",
+        "increment or decrement would overflow",
+        "vector dim mismatch:",
+        "vector has ",
+        "vector byte length must be",
+        "vector component ",
+        "id must be ",
+        "name must be ",
+        "SKEG.VSET expected PAYLOAD",
+        "VINDEX name",
+        "tenant vector quota exceeded",
+        "tenant disk quota exceeded",
+        "the key lies in the reserved payload namespace",
+    ];
+    // The reserved-key refusal comes with its ERR doubled.
+    let rest = e.strip_prefix("ERR ").map(|r| r.strip_prefix("ERR ").unwrap_or(r));
+    CODES.iter().any(|c| e.starts_with(c))
+        || crate::status::refused(e)
+        || rest.is_some_and(|r| {
+            ERR.iter().any(|p| r.starts_with(p))
+                || r.ends_with("; send it in smaller pieces")
+                // vindex 'NAME' not found: a name holds no quote.
+                || r.strip_prefix("vindex '").and_then(|x| x.split_once('\'')).is_some_and(|(_, tail)| tail.starts_with(" not found"))
+        })
 }
 
 // ── kv batch ─────────────────────────────────────────────────────────
@@ -239,13 +285,12 @@ fn kv_ack(what: &'static str) -> impl Fn(&Frame) -> Ack {
     move |f| match (what, f) {
         ("ok", Frame::Simple(s)) if s == "OK" => Ack::Confirmed,
         ("deleted", Frame::Integer(0 | 1)) | ("length" | "value", Frame::Integer(_)) => Ack::Confirmed,
-        // DEL of one key changes nothing when it fails before the key.
-        (_, Frame::Error(e)) => Ack::Rejected(e.clone()),
+        (_, Frame::Error(e)) => write_error(e),
         _ => Ack::Unrelated,
     }
 }
 
-fn kv_batch(s: &mut Session, lines: &mut Lines, yes: bool) -> Report {
+fn kv_batch(s: &mut Session, lines: &mut Lines, yes: bool, step: Duration) -> Report {
     let mut r = Report::default();
     while let Some((n, text)) = lines.next_line() {
         let parsed = text.and_then(|t| kv_line(&t, yes));
@@ -259,6 +304,12 @@ fn kv_batch(s: &mut Session, lines: &mut Lines, yes: bool) -> Report {
             }
         };
         let args: Vec<&[u8]> = cmd.iter().map(Vec::as_slice).collect();
+        // Each command has the whole timeout: a batch may outlast it.
+        if let Err(e) = s.set_deadline(step) {
+            r.record(n, Status::NotSent, json!({"error": e.message}));
+            lines.drain(&mut r);
+            return r;
+        }
         match s.mutate(&args, &kv_ack(what)) {
             Ok((f, _)) => {
                 let extra = match (what, f) {
@@ -350,13 +401,19 @@ fn fits(items: usize, bytes: usize, next: &Put, max_items: usize, max_bytes: usi
 fn ack_vmset_shape(n: usize) -> impl Fn(&Frame) -> Ack {
     move |f| match f {
         Frame::Array(items) if items.len() == n && items.iter().all(|i| matches!(i, Frame::Error(_)) || matches!(i, Frame::Simple(s) if s == "OK")) => Ack::Confirmed,
-        Frame::Error(e) => Ack::Rejected(e.clone()),
+        Frame::Error(e) => write_error(e),
         _ => Ack::Unrelated,
     }
 }
 
 /// Send `group`; false when the batch must stop.
-fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report) -> bool {
+fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report, step: Duration) -> bool {
+    if let Err(e) = s.set_deadline(step) {
+        for p in group {
+            r.record(p.line, Status::NotSent, json!({"id": crate::output::id(p.id), "error": e.message}));
+        }
+        return false;
+    }
     let ids: Vec<String> = group.iter().map(|p| p.id.to_string()).collect();
     let mut args: Vec<&[u8]> = vec![b"SKEG.VMSET", index.as_bytes()];
     for (p, id) in group.iter().zip(&ids) {
@@ -368,11 +425,14 @@ fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report) -> bo
             let mut go_on = true;
             for (p, item) in group.iter().zip(items) {
                 match item {
-                    Frame::Error(e) if item_refused(&e) => r.record(p.line, Status::Refused, json!({"id": id(p), "error": e})),
-                    Frame::Error(e) => {
-                        go_on = false;
-                        r.record(p.line, Status::Unknown, json!({"id": id(p), "error": e}));
-                    }
+                    Frame::Error(e) => match write_error(&e) {
+                        Ack::Rejected(_) => r.record(p.line, Status::Refused, json!({"id": id(p), "error": e})),
+                        Ack::NotDurable(_) => r.record(p.line, Status::Applied, json!({"id": id(p), "not_durable": e})),
+                        _ => {
+                            go_on = false;
+                            r.record(p.line, Status::Unknown, json!({"id": id(p), "error": e}));
+                        }
+                    },
                     _ => r.record(p.line, Status::Applied, json!({"id": id(p)})),
                 }
             }
@@ -394,7 +454,7 @@ fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report) -> bo
     }
 }
 
-fn vector_batch(s: &mut Session, index: &str, lines: &mut Lines, max_items: usize, max_bytes: usize) -> Report {
+fn vector_batch(s: &mut Session, index: &str, lines: &mut Lines, max_items: usize, max_bytes: usize, step: Duration) -> Report {
     let mut r = Report::default();
     let mut group: Vec<Put> = Vec::new();
     let mut bytes = 0;
@@ -423,7 +483,7 @@ fn vector_batch(s: &mut Session, index: &str, lines: &mut Lines, max_items: usiz
         if flush {
             let sent = std::mem::take(&mut group);
             bytes = 0;
-            if !send_group(s, index, &sent, &mut r) {
+            if !send_group(s, index, &sent, &mut r, step) {
                 if let Some(p) = &parsed {
                     r.record(p.line, Status::NotSent, json!({"id": crate::output::id(p.id)}));
                 }
@@ -460,15 +520,15 @@ fn take(args: &[String]) -> Result<(Option<String>, bool, Vec<String>), String> 
 
 /// `kv batch --from FILE|- [--yes]`, from the arguments after `batch`.
 pub fn run_kv(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
-    run(args, "kv batch", env, |s, _, lines, yes| kv_batch(s, lines, yes), false)
+    run(args, "kv batch", env, |s, _, lines, yes, step| kv_batch(s, lines, yes, step), false)
 }
 
 /// `vector batch INDEX --from FILE|-`, from the arguments after `batch`.
 pub fn run_vector(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
-    run(args, "vector batch", env, |s, index, lines, _| vector_batch(s, index.unwrap_or_default(), lines, MAX_ITEMS, MAX_GROUP_BYTES), true)
+    run(args, "vector batch", env, |s, index, lines, _, step| vector_batch(s, index.unwrap_or_default(), lines, MAX_ITEMS, MAX_GROUP_BYTES, step), true)
 }
 
-fn run(args: &[String], command: &str, env: &dyn Fn(&str) -> Option<OsString>, body: impl Fn(&mut Session, Option<&str>, &mut Lines, bool) -> Report, needs_index: bool) -> CliExit {
+fn run(args: &[String], command: &str, env: &dyn Fn(&str) -> Option<OsString>, body: impl Fn(&mut Session, Option<&str>, &mut Lines, bool, Duration) -> Report, needs_index: bool) -> CliExit {
     let fail = |e: CliError| crate::dispatch::new_failure(args, command, &e);
     let (from, yes, rest) = match take(args) {
         Ok(t) => t,
@@ -494,11 +554,11 @@ fn run(args: &[String], command: &str, env: &dyn Fn(&str) -> Option<OsString>, b
         Ok(l) => l,
         Err(e) => return fail(e),
     };
-    let mut s = match crate::dispatch::client_session(&c, env) {
-        Ok((_, s)) => s,
+    let (step, mut s) = match crate::dispatch::client_session(&c, env).and_then(|(e, s)| Ok((crate::session::Target::from_effective(&e)?.timeout, s))) {
+        Ok(t) => t,
         Err(e) => return fail(e),
     };
-    body(&mut s, index, &mut lines, yes).finish()
+    body(&mut s, index, &mut lines, yes, step).finish()
 }
 
 #[cfg(test)]
@@ -530,12 +590,36 @@ mod tests {
     }
 
     #[test]
-    fn an_item_error_is_refused_only_when_known_to_change_nothing() {
-        assert!(item_refused("ERR vector dim mismatch: index 'x' expects 8, got 4"));
-        assert!(item_refused("ERR vector has 4 dims, index has 8"));
-        assert!(item_refused("ERR tenant vector quota exceeded for tenant 0x01"));
-        assert!(item_refused("ERR vindex 'x' not found; SKEG.VINDEX.LIST lists the indexes you can see"));
-        assert!(!item_refused("ERR storage: I/O error"));
-        assert!(!item_refused("ERR shard unavailable"));
+    fn an_error_is_a_refusal_only_in_a_form_sent_before_writing() {
+        for refused in [
+            "ERR vector dim mismatch: index 'x' expects 8, got 4",
+            "ERR vector has 4 dims, index has 8",
+            "ERR tenant vector quota exceeded for tenant 0x01",
+            "ERR vindex 'x' not found; SKEG.VINDEX.LIST lists the indexes you can see",
+            "ERR ERR the key lies in the reserved payload namespace (bytes 16..19 are a payload marker)",
+            "BACKPRESSURE vsearch queue is full",
+            "CROSSSLOT Keys in request don't hash to the same slot",
+        ] {
+            assert!(matches!(write_error(refused), Ack::Rejected(_)), "{refused}");
+        }
+        for unknown in [
+            "ERR storage: I/O error",
+            "ERR shard unavailable",
+            "ERR storage error: vindex 'payloads' is registered but cannot be opened",
+            "ERR vindex 'x' is held by 2 of 4 shards",
+            "ERR vindex 'not found' tricks",
+            "ERRvector has 4 dims",
+        ] {
+            assert!(matches!(write_error(unknown), Ack::Uncertain(_)), "{unknown}");
+        }
+        assert!(matches!(write_error("NOTDURABLE fsync pending"), Ack::NotDurable(_)));
+    }
+
+    #[test]
+    fn lines_not_sent_are_not_success() {
+        let mut r = Report::default();
+        r.record(1, Status::Applied, json!({}));
+        r.record(2, Status::NotSent, json!({}));
+        assert_eq!(r.finish().code, ErrorCode::Operational as u8);
     }
 }

@@ -254,7 +254,7 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
             for h in &found.hits {
                 t += &format!("{}\t{}", h.id, h.score);
                 if q.with_payload {
-                    t += &format!("\t{}", h.payload.as_deref().map_or_else(|| "(none)".to_owned(), |p| cell(&String::from_utf8_lossy(p))));
+                    t += &format!("\t{}", h.payload.as_deref().map_or_else(|| "(none)".to_owned(), crate::kv::text_value));
                 }
                 t.push('\n');
             }
@@ -332,14 +332,14 @@ pub fn put(s: &mut Session, index: &str, id: u64, vector: &[f32], payload: Optio
     if let Some(p) = payload {
         args.extend([b"PAYLOAD".as_slice(), p]);
     }
-    s.mutate(&args, &crate::session::ack_ok).map(|_| ())
+    s.mutate(&args, &crate::batch::ack_write_ok).map(|_| ())
 }
 
 /// VDEL answers 1 or 0; anything else is not its answer.
 fn ack_vdel(f: &Frame) -> Ack {
     match f {
         Frame::Integer(0 | 1) => Ack::Confirmed,
-        Frame::Error(e) => Ack::Rejected(e.clone()),
+        Frame::Error(e) => crate::batch::write_error(e),
         _ => Ack::Unrelated,
     }
 }
