@@ -242,3 +242,37 @@ fn ux05_routes_as_the_named_binary_answers_them() {
     }
     assert_eq!(lines.len(), want.lines().count());
 }
+
+// ---- the normalizer itself, no server needed ----
+
+fn bulk(s: &str) -> Frame {
+    Frame::Bulk(s.as_bytes().to_vec().into())
+}
+
+fn map(k: &str, v: Frame) -> Frame {
+    Frame::Map(vec![(Frame::Simple(k.into()), v)])
+}
+
+/// What the normalizer may hide and what it must not: a dynamic field's
+/// type, the server's version, a tenant that is not the fixture's, an index
+/// name of 32 hex digits; and a Unicode string is not a panic.
+#[test]
+fn the_normalizer_keeps_what_matters() {
+    let acme = skeg_tenant::TenantId::from_name("acme").to_string();
+    let other = skeg_tenant::TenantId::from_name("zeta").to_string();
+    let differ = |route: &str, a: &Frame, b: &Frame, why: &str| assert_ne!(shape_in(route, a), shape_in(route, b), "{why}");
+    differ("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(1)), &map("created_at", Frame::Null), "a dynamic field's type changed");
+    differ("SKEG.CAPABILITIES", &map("version", bulk("0.8.0")), &map("version", bulk("0.8.1")), "the server's version changed");
+    differ("SKEG.WHOAMI", &bulk(&format!("tenant={acme} mode=tenant-aware")), &bulk(&format!("tenant={other} mode=tenant-aware")), "another tenant");
+    let hex_name = "0123456789abcdef0123456789abcdef";
+    assert!(shape_in("SKEG.VINDEX.LIST", &bulk(&format!("name={hex_name} dim=8"))).to_string().contains(hex_name), "a 32-hex index name was hidden");
+    let _ = shape_in("SKEG.VINDEX.LIST", &bulk("name=é😀 dim=8 ünïcode"));
+    // What it hides: a dynamic field's value, the fixture tenant's id.
+    assert_eq!(shape_in("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(1))), shape_in("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(2))));
+    assert!(shape_in("SKEG.WHOAMI", &bulk(&format!("tenant={acme} mode=x"))).to_string().contains("<tenant:acme>"));
+}
+
+/// The shape as the route-blind normalizer gave it: what the red runs against.
+fn shape_in(_route: &str, f: &Frame) -> serde_json::Value {
+    shape(f)
+}
