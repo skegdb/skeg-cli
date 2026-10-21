@@ -18,6 +18,7 @@ pub mod dispatch;
 pub mod error;
 pub mod inspect;
 pub mod output;
+pub mod profile;
 mod lock;
 pub mod resp;
 pub mod server;

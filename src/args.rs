@@ -22,6 +22,7 @@ COMMANDS:
     stats      Fetch live counters from a running server.
     auth       Manage the logins of an auth store offline.
     backup     Create, verify or restore a bundle of a stopped store.
+    profile    Manage the client's connection profiles.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -611,4 +612,98 @@ impl Flags {
             parallelism: cost(COST_FLAGS[2])?,
         })
     }
+}
+
+/// What `profile` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileAction {
+    Add(String),
+    List,
+    Show(Option<String>),
+    Use(String),
+    Remove(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileCommand {
+    pub action: ProfileAction,
+    pub flags: crate::profile::Flags,
+    pub client_config: Option<PathBuf>,
+    pub json: bool,
+}
+
+pub const PROFILE_USAGE: &str = "skeg-cli profile - the client's connection profiles
+
+USAGE:
+    skeg-cli profile add NAME --addr IP:PORT [--user USER] [--password-file FILE]
+                              [--connect-timeout MS] [--timeout MS]
+    skeg-cli profile list [--json]
+    skeg-cli profile show [NAME] [--json] [--profile NAME] [--addr IP:PORT] [--user USER]
+                          [--password-file FILE] [--connect-timeout MS] [--timeout MS]
+    skeg-cli profile use NAME
+    skeg-cli profile remove NAME
+
+OPTIONS:
+    --client-config FILE  The profiles file (default: SKEG_CLIENT__CONFIG, else the
+                          user's configuration directory, skeg/client.json).
+
+`show` without NAME prints the connection a command would use, each field with
+its source: a flag, SKEG_CLIENT__* in the environment, the profile, a default.
+A password file is shown as set or unset, never as a path. `use` changes only
+the local choice.
+";
+
+/// `profile ...`: `None` for help. A flag given twice is a usage error.
+///
+/// # Errors
+///
+/// A usage error, as the message to print.
+pub fn parse_profile(args: &[String]) -> Result<Option<ProfileCommand>, String> {
+    let mut rest = args.iter().map(String::as_str);
+    let verb = match rest.next() {
+        None | Some("-h" | "--help") => return Ok(None),
+        Some(v) => v,
+    };
+    let mut name: Option<String> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut flags, mut client_config, mut json) = (crate::profile::Flags::default(), None, false);
+    while let Some(a) = rest.next() {
+        if a == "-h" || a == "--help" {
+            return Ok(None);
+        }
+        if !a.starts_with("--") {
+            if name.replace(a.to_owned()).is_some() {
+                return Err(format!("one profile name only\n\n{PROFILE_USAGE}"));
+            }
+            continue;
+        }
+        if !seen.insert(a.to_owned()) {
+            return Err(format!("'{a}' is given twice"));
+        }
+        if a == "--json" {
+            json = true;
+            continue;
+        }
+        let value = rest.next().ok_or_else(|| format!("missing value for '{a}'"))?.to_owned();
+        match a {
+            "--client-config" => client_config = Some(PathBuf::from(value)),
+            "--profile" => flags.profile = Some(value),
+            "--addr" => flags.addr = Some(value),
+            "--user" => flags.user = Some(value),
+            "--password-file" => flags.password_file = Some(PathBuf::from(value)),
+            "--connect-timeout" => flags.connect_timeout_ms = Some(value),
+            "--timeout" => flags.timeout_ms = Some(value),
+            other => return Err(format!("unknown flag '{other}'\n\n{PROFILE_USAGE}")),
+        }
+    }
+    let named = |name: Option<String>| name.ok_or_else(|| format!("'profile {verb}' requires NAME"));
+    let action = match verb {
+        "add" => ProfileAction::Add(named(name)?),
+        "list" => ProfileAction::List,
+        "show" => ProfileAction::Show(name),
+        "use" => ProfileAction::Use(named(name)?),
+        "remove" => ProfileAction::Remove(named(name)?),
+        other => return Err(format!("unknown profile command '{other}'\n\n{PROFILE_USAGE}")),
+    };
+    Ok(Some(ProfileCommand { action, flags, client_config, json }))
 }

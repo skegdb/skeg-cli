@@ -9,6 +9,7 @@ COMMANDS:
     stats      Fetch live counters from a running server.
     auth       Manage the logins of an auth store offline.
     backup     Create, verify or restore a bundle of a stopped store.
+    profile    Manage the client's connection profiles.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.

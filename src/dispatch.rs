@@ -30,6 +30,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
         .enumerate()
         .map(|(i, a)| a.to_str().map(str::to_owned).ok_or_else(|| format!("argument {} is not UTF-8", i + 1)))
         .collect();
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("profile")
+    {
+        return run_profile(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -164,4 +169,116 @@ fn run_stats(addr: &str, login: Option<&StatsLogin>) -> Result<(), String> {
         _ => format!("stats failed: server at {addr} unavailable or not answering: {e}"),
     })?;
     w(&s.to_string())
+}
+
+/// `profile ...`, a new command: exit 0, 1 (operational) or 2 (usage).
+fn run_profile(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    let fail = |e: crate::error::CliError| {
+        e!("skeg-cli: {}", e.message);
+        CliExit { code: e.code as u8 }
+    };
+    let usage = |m: String| crate::error::CliError { code: crate::error::ErrorCode::Usage, message: m, write_outcome: None };
+    let cmd = match args::parse_profile(args) {
+        Ok(Some(cmd)) => cmd,
+        Ok(None) => return w(args::PROFILE_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(m) => return fail(usage(m)),
+    };
+    match profile_command(&cmd, env) {
+        Ok(()) => CliExit { code: 0 },
+        Err(e) => fail(e),
+    }
+}
+
+fn profile_command(cmd: &args::ProfileCommand, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(), crate::error::CliError> {
+    use crate::error::{CliError, ErrorCode};
+    use crate::output::{cell, envelope};
+    use crate::profile::{self, Field, Source};
+    use args::ProfileAction;
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let out = |text: &str| crate::output::out(text).map_err(|e| CliError { code: ErrorCode::Operational, message: e.to_string(), write_outcome: None });
+    let path = cmd
+        .client_config
+        .clone()
+        .or_else(|| profile::default_path(env))
+        .ok_or_else(|| usage("no profiles file: give --client-config, or set SKEG_CLIENT__CONFIG or HOME".to_owned()))?;
+    let set = |p: &Option<std::path::PathBuf>| if p.is_some() { "set" } else { "unset" };
+    match &cmd.action {
+        ProfileAction::Add(name) => {
+            profile::validate_name(name)?;
+            let new = profile::from_flags(&cmd.flags)?;
+            profile::update(&path, |p| match p.profiles.entry(name.clone()) {
+                std::collections::btree_map::Entry::Occupied(_) => Err(usage(format!("profile {name:?} exists; remove it first"))),
+                std::collections::btree_map::Entry::Vacant(v) => {
+                    v.insert(new);
+                    Ok(())
+                }
+            })
+        }
+        ProfileAction::Use(name) => profile::update(&path, |p| {
+            if !p.profiles.contains_key(name) {
+                return Err(usage(format!("no profile {name:?} in the profiles file")));
+            }
+            p.default = Some(name.clone());
+            Ok(())
+        }),
+        ProfileAction::Remove(name) => profile::update(&path, |p| {
+            p.profiles.remove(name).ok_or_else(|| usage(format!("no profile {name:?} in the profiles file")))?;
+            if p.default.as_deref() == Some(name) {
+                p.default = None;
+            }
+            Ok(())
+        }),
+        ProfileAction::List => {
+            let p = profile::load(&path)?;
+            if cmd.json {
+                let rows: Vec<_> = p
+                    .profiles
+                    .iter()
+                    .map(|(n, x)| {
+                        serde_json::json!({"name": n, "addr": x.addr, "protocol": x.protocol, "user": x.user,
+                            "password_file": set(&x.password_file), "connect_timeout_ms": x.connect_timeout_ms, "timeout_ms": x.timeout_ms})
+                    })
+                    .collect();
+                let data = serde_json::json!({"default": p.default, "profiles": rows});
+                return out(&format!("{}\n", envelope("profile list", None, "ok", data, &[])));
+            }
+            let mut text = String::new();
+            for (n, x) in &p.profiles {
+                let mark = if p.default.as_deref() == Some(n) { "*" } else { " " };
+                text.push_str(&format!("{mark} {} {} {}\n", cell(n), cell(&x.addr), cell(x.user.as_deref().unwrap_or("-"))));
+            }
+            out(&text)
+        }
+        ProfileAction::Show(name) => {
+            let p = profile::load(&path)?;
+            let mut flags = cmd.flags.clone();
+            if let Some(n) = name
+                && flags.profile.replace(n.clone()).is_some()
+            {
+                return Err(usage("give the profile as NAME or --profile, not both".to_owned()));
+            }
+            let e = profile::resolve(&flags, env, &p)?;
+            if e.addr.value.is_none() {
+                return Err(usage("no address: give --addr, set SKEG_CLIENT__ADDR, or select a profile with one".to_owned()));
+            }
+            fn field<T: serde::Serialize>(f: &Field<T>) -> serde_json::Value {
+                serde_json::json!({"value": f.value, "source": f.source})
+            }
+            let pw = Field { value: Some(set(&e.password_file.value)), source: e.password_file.source };
+            if cmd.json {
+                let data = serde_json::json!({"profile": e.profile, "addr": field(&e.addr), "user": field(&e.user),
+                    "password_file": field(&pw), "connect_timeout_ms": field(&e.connect_timeout_ms), "timeout_ms": field(&e.timeout_ms)});
+                return out(&format!("{}\n", envelope("profile show", e.addr.value.as_deref(), "ok", data, &[])));
+            }
+            let src = |s: Source| serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            let line = |k: &str, v: Option<String>, s: Source| format!("{k}: {} ({})\n", cell(&v.unwrap_or_else(|| "-".to_owned())), src(s));
+            let mut text = format!("profile: {}\n", cell(e.profile.as_deref().unwrap_or("-")));
+            text += &line("addr", e.addr.value.clone(), e.addr.source);
+            text += &line("user", e.user.value.clone(), e.user.source);
+            text += &line("password_file", pw.value.map(str::to_owned), pw.source);
+            text += &line("connect_timeout_ms", e.connect_timeout_ms.value.map(|v| v.to_string()), e.connect_timeout_ms.source);
+            text += &line("timeout_ms", e.timeout_ms.value.map(|v| v.to_string()), e.timeout_ms.source);
+            out(&text)
+        }
+    }
 }
