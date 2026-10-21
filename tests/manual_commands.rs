@@ -659,3 +659,131 @@ fn a_group_refused_whole_does_not_stop_the_next() {
     assert_eq!((s["refused"].as_u64(), s["applied"].as_u64()), (Some(4096), Some(1)), "{s}");
     assert_eq!(sent(&rx).len(), 2);
 }
+
+// ── against the named server ─────────────────────────────────────────
+
+#[path = "support/child.rs"]
+mod child;
+
+const CHEAP: [&str; 6] = ["--argon2-memory-kib", "8", "--argon2-iterations", "1", "--argon2-parallelism", "1"];
+
+fn live_server(data: &std::path::Path, extra: &[&str]) -> (child::Guard, String) {
+    use std::io::BufRead;
+    let bin = std::env::var_os("SKEG_CLI_TEST_SERVER").expect("needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>");
+    let mut c = Command::new(bin);
+    c.args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0"]).args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("SKEG_") {
+            c.env_remove(k);
+        }
+    }
+    let mut guard = child::Guard::spawn(c);
+    let out = guard.child().stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some((_, rest)) = line.split_once(" listening on ") {
+                let _ = tx.send(rest.split_whitespace().next().unwrap_or_default().to_owned());
+            }
+        }
+    });
+    let addr = rx.recv_timeout(std::time::Duration::from_secs(120)).expect("no address");
+    (guard, addr)
+}
+
+/// UX06 against the named binary: alice of acme on a strict server.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn manual_commands_against_the_named_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (data, store) = (dir.path().join("data"), dir.path().join("auth.kdb"));
+    let pw = |name: &str| {
+        let p = dir.path().join(format!("{name}-pw"));
+        std::fs::write(&p, format!("{name}-pw")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        p
+    };
+    let (root, alice) = (pw("root"), pw("alice"));
+    let s = store.to_str().unwrap();
+    for args in [
+        vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", root.to_str().unwrap()],
+        vec!["auth", "user", "create", "--store", s, "--user", "alice", "--tenant", "acme", "--password-file", alice.to_str().unwrap()],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(&args).args(CHEAP).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (guard, addr) = live_server(&data, &["--tenant-auth", s, "--tenant-strict", "--admin-tenant", "ops"]);
+    let alice = alice.to_str().unwrap().to_owned();
+    let run = |args: &[&str], stdin: Option<&[u8]>| -> Output {
+        let mut full: Vec<&str> = args.to_vec();
+        full.extend(["--user", "alice", "--password-file", &alice]);
+        cli(&addr, &full, stdin)
+    };
+    let ok = |o: &Output| assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+
+    // KV: binary, empty and absent stay apart.
+    ok(&run(&["kv", "set", "bin", "--stdin"], Some(&[0, 1, 0xff, b'\n'])));
+    let o = run(&["kv", "get", "bin", "--raw"], None);
+    assert_eq!((o.status.code(), o.stdout.as_slice()), (Some(0), [0u8, 1, 0xff, b'\n'].as_slice()));
+    ok(&run(&["kv", "set", "e", "--value", ""], None));
+    let j = json(&run(&["kv", "get", "e", "--json"], None));
+    assert_eq!((j["data"]["found"].as_bool(), j["data"]["value"]["data"].as_str()), (Some(true), Some("")), "{j}");
+    assert_eq!(run(&["kv", "get", "ghost", "--raw"], None).status.code(), Some(1));
+
+    // Concurrent INCR from eight processes. The server may refuse a login
+    // with BACKPRESSURE while its auth workers are busy: that is before any
+    // command, never retried. The total is exactly the confirmed ones.
+    let children: Vec<_> = (0..8)
+        .map(|_| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
+            c.args(["kv", "incr", "n", "--addr", &addr, "--user", "alice", "--password-file", &alice, "--client-config", "/nonexistent/skeg-ux06/client.json"]);
+            c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+        })
+        .collect();
+    let mut confirmed = 0u32;
+    for c in children {
+        let o = c.wait_with_output().unwrap();
+        match o.status.code() {
+            Some(0) => confirmed += 1,
+            _ => assert!(String::from_utf8_lossy(&o.stderr).contains("HELLO: BACKPRESSURE"), "{}", String::from_utf8_lossy(&o.stderr)),
+        }
+    }
+    assert!(confirmed >= 1);
+    assert_eq!(run(&["kv", "get", "n", "--raw"], None).stdout, confirmed.to_string().as_bytes());
+
+    // Vectors: the largest id with a payload, an absent id, a filter.
+    ok(&run(&["index", "create", "v", "--dim", "4", "--kind", "f32", "--backend", "flat", "--persistence", "ephemeral"], None));
+    ok(&run(&["vector", "put", "v", MAX, "--vector", "[1,0,0,0]", "--payload", "lang=en n=3"], None));
+    let j = json(&run(&["vector", "get", "v", MAX, "--json"], None));
+    assert_eq!((j["data"]["id"].as_str(), &j["data"]["vector"]), (Some(MAX), &serde_json::json!([1.0, 0.0, 0.0, 0.0])), "{j}");
+    let j = json(&run(&["vector", "get", "v", "7", "--json"], None));
+    assert_eq!(j["data"]["found"].as_bool(), Some(false));
+
+    // A VMSET [OK, ERR, OK] in the first group, a second group on the same session.
+    let mut input = [put_line("1", &[0.0, 1.0, 0.0, 0.0], None), put_line("2", &[1.0, 2.0], None), put_line("3", &[0.0, 0.0, 1.0, 0.0], None)].concat();
+    input += &(4..4100).map(|i| put_line(&i.to_string(), &[0.0, 0.0, 0.0, 1.0], None)).collect::<String>();
+    let o = run(&["vector", "batch", "v", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+    let recs = records(&o);
+    let st = statuses(&recs);
+    assert_eq!((st[0].as_str(), st[1].as_str(), st[2].as_str(), st[4098].as_str()), ("applied", "refused", "applied", "applied"));
+    assert_eq!(summary(&recs)["applied"].as_u64(), Some(4098));
+    assert_eq!(json(&run(&["vector", "get", "v", "3", "--json"], None))["data"]["found"].as_bool(), Some(true), "the sibling of a refused item is stored");
+
+    let j = json(&run(&["vector", "search", "v", "--vector", "[1,0,0,0]", "--k", "3", "--with-payload", "--filter", "lang=en", "--json"], None));
+    let hits = j["data"]["hits"].as_array().unwrap_or_else(|| panic!("{j}"));
+    assert_eq!((hits.len(), hits[0]["id"].as_str(), hits[0]["payload"]["data"].as_str()), (1, Some(MAX), Some("bGFuZz1lbiBuPTM=")), "{j}");
+
+    let j = json(&run(&["vector", "delete", "v", MAX, "--json"], None));
+    assert_eq!(j["data"]["was_present"].as_bool(), Some(true));
+    let j = json(&run(&["vector", "delete", "v", MAX, "--json"], None));
+    assert_eq!(j["data"]["was_present"].as_bool(), Some(false));
+
+    // kv batch on the same server: a refused line, then the rest applied.
+    let input = "{\"op\":\"incr\",\"key\":\"bin\"}\n{\"op\":\"set\",\"key\":\"x\",\"value\":\"1\"}\n{\"op\":\"delete\",\"key\":\"x\"}\n";
+    let o = run(&["kv", "batch", "--from", "-", "--yes"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(statuses(&records(&o)), ["refused", "applied", "applied"]);
+    drop(guard);
+}
