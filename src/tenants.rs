@@ -11,8 +11,10 @@ use crate::error::{CliError, ErrorCode};
 use crate::session::{Ack, Session};
 
 /// The refusals that come before anything is applied, by their wording.
-const NOTHING_APPLIED: [&str; 7] = [
+const NOTHING_APPLIED: [&str; 8] = [
     "ERR admin privileges required",
+    // ERASE in serve mode is refused by the storage layer, before any shard works.
+    "ERR storage error: server is in serve mode",
     "ERR unknown tenant",
     "ERR multi-tenant backend not configured",
     "ERR server is in serve mode",
