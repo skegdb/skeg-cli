@@ -287,6 +287,11 @@ pub fn update(path: &Path, change: impl FnOnce(&mut Profiles) -> Result<(), CliE
     p.validate()?;
     let mut bytes = serde_json::to_vec_pretty(&p).map_err(|e| usage(e.to_string()))?;
     bytes.push(b'\n');
+    // The reader's bound, on the bytes that would be written: a file the
+    // loader would refuse is never written, and the previous one stays.
+    if bytes.len() > MAX_BYTES {
+        return Err(usage(format!("{}: the profiles would take {} bytes, more than {MAX_BYTES}", path.display(), bytes.len())));
+    }
     commit(path, &bytes).map_err(|e| io_err(path, &e))
 }
 
