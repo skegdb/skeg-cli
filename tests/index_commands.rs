@@ -114,3 +114,48 @@ fn hostile_names_cannot_drive_the_terminal() {
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
 }
+
+fn info(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = format!("%{}\r\n", fields.len()).into_bytes();
+    for (k, v) in fields {
+        out.extend(format!("+{k}\r\n{v}\r\n").into_bytes());
+    }
+    out
+}
+
+/// INFO is accepted only with its core fields, of their types and in range,
+/// each once; any other map is an unreadable answer.
+#[test]
+fn describe_accepts_only_an_info_answer() {
+    let good: Vec<(&str, &str)> = vec![("dim", ":8"), ("kind", "+tq2"), ("backend", "+disk"), ("persistence", "+durable"), ("count", ":0")];
+    let o = index(&peer(info(&good)), &["describe", "idx", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    for (what, fields) in [
+        ("no dim", good[1..].to_vec()),
+        ("dim as text", [vec![("dim", "+8")], good[1..].to_vec()].concat()),
+        ("dim zero", [vec![("dim", ":0")], good[1..].to_vec()].concat()),
+        ("count negative", [good[..4].to_vec(), vec![("count", ":-1")]].concat()),
+        ("kind as a number", [vec![good[0], ("kind", ":2")], good[2..].to_vec()].concat()),
+        ("a key twice", [good.clone(), vec![("dim", ":16")]].concat()),
+        ("an unrelated map", vec![("server", "+skeg"), ("version", "+0.8.0")]),
+    ] {
+        let o = index(&peer(info(&fields)), &["describe", "idx", "--json"]);
+        assert_eq!(o.status.code(), Some(1), "{what}: an INFO answer was accepted: {}", String::from_utf8_lossy(&o.stdout));
+        assert!(o.stdout.is_empty(), "{what}");
+    }
+}
+
+/// A listing with bytes that are not UTF-8, or a key twice in a row, is an
+/// error: no row is returned altered.
+#[test]
+fn a_listing_with_bad_bytes_or_a_key_twice_is_an_error() {
+    let raw: &[u8] = b"name=id\xff\xfex dim=8 kind=tq2 backend=disk\n";
+    let mut bad = format!("${}\r\n", raw.len()).into_bytes();
+    bad.extend_from_slice(raw);
+    bad.extend_from_slice(b"\r\n");
+    for (what, reply) in [("bytes that are not UTF-8", bad), ("a key twice", bulk("name=idx dim=8 kind=tq2 backend=disk dim=16\n"))] {
+        let o = index(&peer(reply), &["list", "--json"]);
+        assert_eq!(o.status.code(), Some(1), "{what}: {}", String::from_utf8_lossy(&o.stdout));
+        assert!(o.stdout.is_empty(), "{what}");
+    }
+}
