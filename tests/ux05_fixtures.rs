@@ -140,6 +140,12 @@ fn conn(addr: &str, login: Option<(&str, &Path)>) -> Conn {
 struct Book(Vec<serde_json::Value>);
 
 impl Book {
+    /// A case whose arguments are bytes (vectors); `shown` is what is recorded.
+    fn case_raw(&mut self, name: &str, who: &str, c: &mut Conn, args: &[Vec<u8>], shown: &[&str]) {
+        let f = c.call(args).unwrap();
+        self.0.push(serde_json::json!({"case": name, "as": who, "command": shown, "reply": shape_in(&String::from_utf8_lossy(&args[0]), &f)}));
+    }
+
     fn case(&mut self, name: &str, who: &str, c: &mut Conn, args: &[&str]) {
         let f = c.call(args).unwrap();
         self.0.push(serde_json::json!({"case": name, "as": who, "command": args, "reply": shape_in(args[0], &f)}));
@@ -198,6 +204,18 @@ fn ux05_routes_as_the_named_binary_answers_them() {
     ] {
         book.case(name, "tenant", &mut a, &args);
     }
+    // The placement jobs' success: an index with enough live vectors (at
+    // least one per shard) to train a router.
+    book.case("create for placement", "tenant", &mut a, &["SKEG.VINDEX.CREATE", "pos", "8", "KIND", "tq2", "BACKEND", "disk", "PERSISTENCE", "durable"]);
+    let mut vmset: Vec<Vec<u8>> = vec![b"SKEG.VMSET".to_vec(), b"pos".to_vec()];
+    for id in 0u32..64 {
+        let v: Vec<u8> = (0..8u32).flat_map(|j| (((id * 7 + j * 3) % 11) as f32 + if j == id % 8 { 10.0 } else { 0.0 }).to_le_bytes()).collect();
+        vmset.extend([id.to_string().into_bytes(), v, Vec::new()]);
+    }
+    book.case_raw("insert 64 vectors", "tenant", &mut a, &vmset, &["SKEG.VMSET", "pos", "(64 rows of dim 8)"]);
+    book.case("reshard", "tenant", &mut a, &["SKEG.VINDEX.RESHARD", "pos"]);
+    book.case("overlap", "tenant", &mut a, &["SKEG.VINDEX.OVERLAP", "pos"]);
+    book.case("shards after placement", "tenant", &mut a, &["SKEG.VINDEX.SHARDS", "pos"]);
     let mut r = conn(&addr, Some(("root", &root)));
     for (name, args) in [
         ("quota set", vec!["SKEG.QUOTA.SET", "acme", "100", "*"]),
