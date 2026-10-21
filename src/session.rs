@@ -353,7 +353,19 @@ pub fn ack_batch(n: usize, item: fn(&Frame) -> Ack) -> impl Fn(&Frame) -> Ack {
             };
             let refused = which(|a| matches!(a, Ack::Rejected(_)));
             let not_durable = which(|a| matches!(a, Ack::NotDurable(_)));
+            let unknown = which(|a| matches!(a, Ack::Uncertain(_)));
             let mut parts = Vec::new();
+            // An item whose outcome is unknown makes the batch's unknown; what
+            // is known of the others is kept in the message.
+            if !unknown.is_empty() {
+                let applied = acks.iter().filter(|a| matches!(a, Ack::Confirmed | Ack::NotDurable(_))).count();
+                parts.push(format!("{applied} of {n} applied"));
+                if !refused.is_empty() {
+                    parts.push(format!("{} of {n} not applied: {}", refused.len(), refused.join("; ")));
+                }
+                parts.push(format!("{} of {n} unknown: {}", unknown.len(), unknown.join("; ")));
+                return Ack::Uncertain(parts.join("; "));
+            }
             if !refused.is_empty() {
                 parts.push(format!("{} of {n} not applied: {}", refused.len(), refused.join("; ")));
             }
