@@ -37,6 +37,9 @@ pub fn parse_list(text: &str) -> Result<Vec<Value>, String> {
             let mut extra = Map::new();
             for token in line.split(' ').filter(|t| !t.is_empty()) {
                 let (k, v) = token.split_once('=').ok_or_else(|| format!("line {}: {:?} is not key=value", i + 1, crate::output::cell(token)))?;
+                if row.contains_key(k) || extra.contains_key(k) {
+                    return Err(format!("line {}: {} given twice", i + 1, crate::output::cell(k)));
+                }
                 if NUMBERS.contains(&k) {
                     let n: u64 = v.parse().map_err(|_| format!("line {}: {k}={:?} is not a number", i + 1, crate::output::cell(v)))?;
                     row.insert(k.to_owned(), json!(n));
@@ -62,7 +65,10 @@ pub fn parse_list(text: &str) -> Result<Vec<Value>, String> {
 /// A refusal (denied), an answer that cannot be read, the session failing.
 pub fn list(s: &mut Session) -> Result<Vec<Value>, CliError> {
     match s.read(&[b"SKEG.VINDEX.LIST".as_slice()])? {
-        Frame::Bulk(b) => parse_list(&String::from_utf8_lossy(&b)).map_err(|e| invalid("SKEG.VINDEX.LIST", e)),
+        Frame::Bulk(b) => {
+            let text = std::str::from_utf8(&b).map_err(|_| invalid("SKEG.VINDEX.LIST", "bytes that are not UTF-8"))?;
+            parse_list(text).map_err(|e| invalid("SKEG.VINDEX.LIST", e))
+        }
         Frame::Error(m) => Err(refusal_or_error("SKEG.VINDEX.LIST", &m)),
         other => Err(invalid("SKEG.VINDEX.LIST", format!("a {other:?} frame, not its text"))),
     }
@@ -82,6 +88,36 @@ fn value(f: &Frame) -> Value {
     }
 }
 
+/// VINDEX.INFO's map as an object: each key once, and its core fields
+/// present with their types and in range - dim a positive integer, count a
+/// non-negative one, kind, backend and persistence text.
+fn info(m: &[(Frame, Frame)]) -> Result<Value, String> {
+    let mut out = Map::new();
+    for (k, v) in m {
+        let key = match k {
+            Frame::Simple(s) => s.clone(),
+            Frame::Bulk(b) => std::str::from_utf8(b).map_err(|_| "a key that is not UTF-8".to_owned())?.to_owned(),
+            _ => return Err("a key that is not text".to_owned()),
+        };
+        if out.insert(key.clone(), value(v)).is_some() {
+            return Err(format!("{} given twice", crate::output::cell(&key)));
+        }
+    }
+    let int = |k: &str| out.get(k).and_then(Value::as_i64).ok_or_else(|| format!("no {k} as an integer"));
+    if int("dim")? <= 0 {
+        return Err("dim is not positive".to_owned());
+    }
+    if int("count")? < 0 {
+        return Err("count is negative".to_owned());
+    }
+    for k in ["kind", "backend", "persistence"] {
+        if out.get(k).is_none_or(|v| v.as_str().is_none_or(str::is_empty)) {
+            return Err(format!("no {k} as text"));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 /// What the server says of `name`: VINDEX.INFO's map, its values typed.
 ///
 /// # Errors
@@ -90,7 +126,7 @@ fn value(f: &Frame) -> Value {
 /// not a map, the session failing.
 pub fn describe(s: &mut Session, name: &str) -> Result<Value, CliError> {
     match s.read(&[b"SKEG.VINDEX.INFO".as_slice(), name.as_bytes()])? {
-        f @ Frame::Map(_) => Ok(value(&f)),
+        Frame::Map(m) => info(&m).map_err(|e| invalid("SKEG.VINDEX.INFO", e)),
         Frame::Error(m) => Err(refusal_or_error("SKEG.VINDEX.INFO", &m)),
         _ => Err(invalid("SKEG.VINDEX.INFO", "not a map")),
     }

@@ -93,7 +93,7 @@ fn a_listing_that_cannot_be_read_is_never_an_empty_list() {
 
 #[test]
 fn describe_gives_the_server_s_fields_or_says_it_is_absent() {
-    let info = b"%4\r\n+dim\r\n:8\r\n+kind\r\n+tq2\r\n+created_at\r\n_\r\n+sample_coverage\r\n,1\r\n".to_vec();
+    let info = b"%7\r\n+dim\r\n:8\r\n+kind\r\n+tq2\r\n+backend\r\n+disk\r\n+persistence\r\n+durable\r\n+count\r\n:0\r\n+created_at\r\n_\r\n+sample_coverage\r\n,1\r\n".to_vec();
     let o = index(&peer(info), &["describe", "idx", "--json"]);
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let d = json(&o)["data"].clone();
