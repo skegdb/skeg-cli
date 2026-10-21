@@ -304,6 +304,7 @@ fn the_reply_bound_holds_to_the_byte() {
     for (what, reply, ok) in [("bulk at the bound", exact, true), ("bulk one past", over, false), ("aggregate at the bound", agg, true), ("aggregate one past", agg_over, false)] {
         let len = reply.len();
         let (target, _, t) = answering(vec![reply], 97);
+        let target = Target { timeout: Duration::from_secs(5), ..target };
         let mut session = Session::open_bounded(&target, None, CAP).unwrap();
         let r = session.read(&[b"GET".as_slice(), b"k"]);
         assert_eq!(r.is_ok(), ok, "{what} ({len} bytes): {r:?}");
@@ -372,14 +373,16 @@ fn a_write_cut_short_ends_the_session() {
         let mut buf = Vec::new();
         f.next_frame(s, &mut buf);
         s.write_all(HELLO_MAP).unwrap();
-        std::thread::sleep(Duration::from_millis(900));
+        // Not read until the client's deadline has passed: its write is cut short.
+        std::thread::sleep(Duration::from_secs(3));
         let mut rest = Vec::new();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let _ = s.read_to_end(&mut rest);
         assert!(!rest.windows(4).any(|w| w == b"PING"), "a request was sent on a session cut short");
     });
-    let mut session = Session::open(&target, None).unwrap();
+    let target = Target { timeout: Duration::from_secs(2), ..target };
     let big = vec![b'v'; 32 << 20];
+    let mut session = Session::open(&target, None).unwrap();
     let e = session.mutate(&[b"SET".as_slice(), b"k", &big], &ack_ok).expect_err("a write cut short was confirmed");
     assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown), "{}", e.message);
     assert!(!session.usable());
