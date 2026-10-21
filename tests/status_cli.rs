@@ -179,3 +179,28 @@ fn status_against_a_real_server() {
     assert_eq!(o.status.code(), Some(1), "after the stop: {}", String::from_utf8_lossy(&o.stderr));
     assert!(started.elapsed() < Duration::from_secs(60));
 }
+
+/// The operator's figures are confirmed by their own shape only: a text whose
+/// first line names them. Any other answer is an invalid response for that
+/// section; the server stays reachable, as its PING showed.
+#[test]
+fn an_answer_that_is_not_the_figures_is_an_invalid_response() {
+    let valid: &'static [u8] = b"$45\r\ncache_bytes=1 evictions=0 n_keys=2 budget=3\n\r\n";
+    for (what, reply, want) in [
+        ("null", &b"_\r\n"[..], "invalid_response"),
+        ("integer", b":5\r\n", "invalid_response"),
+        ("push", b">2\r\n$7\r\nmessage\r\n$1\r\nx\r\n", "invalid_response"),
+        ("other text", b"+hello\r\n", "invalid_response"),
+        ("the figures", valid, "available"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, t) = scripted(HELLO_MAP, reply);
+        let o = cli(&["status", "--addr", &addr, "--json"], dir.path());
+        assert_eq!(o.status.code(), Some(0), "{what}: {}", String::from_utf8_lossy(&o.stderr));
+        let d = json_out(&o)["data"].clone();
+        assert_eq!(d["reachable"], true, "{what}: {d}");
+        let got = if d["stats"]["status"] == "available" { "available" } else { d["stats"]["reason"].as_str().unwrap_or("?") };
+        assert_eq!(got, want, "{what}: {d}");
+        t.join().unwrap();
+    }
+}
