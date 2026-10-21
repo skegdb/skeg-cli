@@ -1,0 +1,20 @@
+skeg-cli: unknown command 'biuld'
+
+skeg-cli 0.1.1 - operator tools for skeg
+
+USAGE:
+    skeg-cli <COMMAND> [OPTIONS]
+
+COMMANDS:
+    build      Load a vector dataset into a new data directory.
+    inspect    Report the indexes and size of a stopped data directory.
+    stats      Fetch live counters from a running server.
+    auth       Manage the logins of an auth store offline.
+    backup     Create, verify or restore a bundle of a stopped store.
+
+GLOBAL OPTIONS:
+    -h, --help     Print this help.
+    -V, --version  Print the version.
+
+Run 'skeg-cli <COMMAND> --help' for command-specific options.
+

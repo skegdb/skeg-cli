@@ -1,0 +1,12 @@
+skeg-cli inspect - offline introspection of a data directory
+
+USAGE:
+    skeg-cli inspect <DATA-DIR> [--server <PATH>]
+
+Starts a private read-only skeg (--mode serve) on <DATA-DIR> and prints
+its indexes (dim, kind, vectors, size) and the bytes the directory
+occupies. The store's files are only read; a store that server cannot
+open is reported with its refusal. Stop the store's own server first.
+
+OPTIONS:
+    --server <PATH>   The skeg 0.8 binary [default: skeg on PATH]

@@ -1,0 +1,21 @@
+skeg-cli backup - a verified bundle of a stopped store
+
+USAGE:
+    skeg-cli backup create --data-dir <DIR> --output <FILE> (--auth-store <AUTH> | --without-auth) [--server <PATH>]
+    skeg-cli backup verify <FILE>
+    skeg-cli backup restore <FILE> --data-dir <NEW-DIR> [--auth-store <NEW-AUTH>] [--server <PATH>]
+
+create   Refuses while a server has the store open for writing (it takes
+         the shared lock skeg takes on every shard). Copies every file of
+         the data directory and, unless --without-auth, the auth store and
+         its .quotas file; a file that changes during the copy fails the
+         bundle. The output is written privately, verified, then published;
+         it is never overwritten.
+verify   Checks every entry of the bundle against its manifest. Writes
+         nothing.
+restore  Into a new data directory (and a new auth store for a full
+         bundle), with the same skeg binary the bundle was made with. The
+         bundle is verified, extracted beside the target, opened read-only
+         by that server, and only then published.
+
+--server <PATH>   The skeg 0.8 binary [default: skeg on PATH]

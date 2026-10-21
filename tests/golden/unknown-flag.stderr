@@ -1,0 +1,23 @@
+skeg-cli: unknown flag '--frob'
+
+skeg-cli build - load a vector dataset into a new data directory
+
+USAGE:
+    skeg-cli build --input <FILE> --output <DIR> [OPTIONS]
+
+Starts a private skeg server on <DIR> (absent or empty), creates the
+index, loads every row (row i gets id i), folds it into the graph and
+stops the server. The store is written by the server itself, so the
+same skeg version serves it:
+
+    skeg --data-dir <DIR>
+
+OPTIONS:
+    --input  <FILE>   Dataset: .npy (NumPy 1.0, <f4, C order) or .fbin
+                      ([u32 n][u32 dim][f32 data])
+    --output <DIR>    New data directory (absent or empty)
+    --name   <NAME>   Index name, 1-240 bytes of [A-Za-z0-9._-] [default: default]
+    --kind   <KIND>   Vector code, e.g. tq2 or int8 [default: the server's]
+    --l      <L>      Query-time search-list size [default: the server's]
+    --server <PATH>   The skeg 0.8 binary [default: skeg on PATH]
+

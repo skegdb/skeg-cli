@@ -1,0 +1,24 @@
+skeg-cli auth - manage the logins of an auth store offline
+
+USAGE:
+    skeg-cli auth init --store <AUTH> --admin-user <USER> --admin-tenant <TENANT> <PASSWORD> [COST]
+    skeg-cli auth user create --store <AUTH> --user <USER> --tenant <TENANT> <PASSWORD> [COST]
+    skeg-cli auth user passwd --store <AUTH> --user <USER> <PASSWORD> [COST]
+    skeg-cli auth user delete --store <AUTH> --user <USER>
+    skeg-cli auth user list --store <AUTH> [--tenant <TENANT>] [--json]
+    skeg-cli auth verify --store <AUTH>
+
+PASSWORD, exactly one of:
+    --password-file <FILE>   A regular file private to its owner (0600), not
+                             a symlink; one trailing newline is dropped
+    --password-stdin         Piped stdin, same rules
+A password is never taken from argv or from the environment; at most
+64 KiB, never empty.
+
+COST, each optional (default: the library's Argon2id cost):
+    --argon2-memory-kib <KIB>
+    --argon2-iterations <N>
+    --argon2-parallelism <N>
+
+The server must be stopped; new credentials take effect at its restart.
+Flag values cannot start with '-'.
