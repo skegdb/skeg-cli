@@ -22,6 +22,30 @@ fn w(text: &str) -> Result<(), String> {
     crate::output::out(text).map_err(|e| format!("cannot write the output: {e}"))
 }
 
+/// A command's usage on stdout: exit 0, or 1 when it cannot be written.
+pub(crate) fn write_usage(text: &str) -> CliExit {
+    w(text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 })
+}
+
+/// A command's result on stdout: exit 0, or 1 when it cannot be written.
+pub(crate) fn write_out(text: &str) -> CliExit {
+    write_usage(text)
+}
+
+/// Bytes as they are on stdout, a closed reader ending it quietly.
+pub(crate) fn write_bytes(b: &[u8]) -> CliExit {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    match out.write_all(b).and_then(|()| out.flush()) {
+        Ok(()) => CliExit { code: 0 },
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => CliExit { code: 0 },
+        Err(e) => {
+            e!("skeg-cli: cannot write the output: {e}");
+            CliExit { code: 1 }
+        }
+    }
+}
+
 /// Run the CLI on `args`, the arguments after the program's name.
 #[must_use]
 pub fn dispatch(args: &[OsString]) -> CliExit {
@@ -49,6 +73,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
         && a.first().map(String::as_str) == Some("index")
     {
         return run_index(&a[1..], &|k| std::env::var_os(k));
+    }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("kv")
+    {
+        return crate::kv::run(&a[1..], &|k| std::env::var_os(k));
     }
     if let Ok(a) = &args
         && a.first().map(String::as_str) == Some("quota")
@@ -323,7 +352,7 @@ fn profile_command(cmd: &args::ProfileCommand, env: &dyn Fn(&str) -> Option<OsSt
 
 /// A new command's failure: a JSON v1 error on stderr with `--json` among its
 /// arguments, else a line; its exit code.
-fn new_failure(args: &[String], command: &str, e: &crate::error::CliError) -> CliExit {
+pub(crate) fn new_failure(args: &[String], command: &str, e: &crate::error::CliError) -> CliExit {
     if args.iter().any(|a| a == "--json") {
         crate::output::err(&format!("{}\n", crate::output::error_envelope(command, e)));
     } else {
@@ -427,7 +456,7 @@ fn run_doctor(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExi
 
 /// The session a client command runs over: its connection resolved, its
 /// credentials read before connecting.
-fn client_session(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(crate::profile::Effective, crate::session::Session), crate::error::CliError> {
+pub(crate) fn client_session(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(crate::profile::Effective, crate::session::Session), crate::error::CliError> {
     let e = resolve_client(c, env)?;
     let session = session_for(&e, c)?;
     Ok((e, session))
@@ -435,7 +464,7 @@ fn client_session(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) 
 
 /// The connection a client command resolves to: read once, so whatever is
 /// asked of the user and whatever is sent name the same target.
-fn resolve_client(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<crate::profile::Effective, crate::error::CliError> {
+pub(crate) fn resolve_client(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<crate::profile::Effective, crate::error::CliError> {
     let file = match c.client_config.clone().or_else(|| crate::profile::default_path(env)) {
         Some(path) => crate::profile::load(&path)?,
         None => crate::profile::Profiles { schema_version: 1, ..Default::default() },
@@ -445,7 +474,7 @@ fn resolve_client(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) 
 
 /// A session to the target `e` already names: its credentials read before
 /// connecting.
-fn session_for(e: &crate::profile::Effective, c: &args::ClientArgs) -> Result<crate::session::Session, crate::error::CliError> {
+pub(crate) fn session_for(e: &crate::profile::Effective, c: &args::ClientArgs) -> Result<crate::session::Session, crate::error::CliError> {
     let login = crate::session::credentials(e, c.no_input, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
     crate::session::Session::open(&crate::session::Target::from_effective(e)?, login.as_ref())
 }
@@ -740,7 +769,7 @@ fn run_quota(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit
 
 /// A destructive command's confirmation, before anything is connected: --yes,
 /// or a yes on the terminal; --no-input or no terminal without --yes refused.
-fn confirmed(c: &args::ClientArgs, yes: bool, command: &str, question: &str) -> Result<(), crate::error::CliError> {
+pub(crate) fn confirmed(c: &args::ClientArgs, yes: bool, command: &str, question: &str) -> Result<(), crate::error::CliError> {
     use crate::error::{CliError, ErrorCode};
     if yes {
         return Ok(());

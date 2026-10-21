@@ -15,6 +15,7 @@ COMMANDS:
     status     Whether a server answers, who it says it is, and what this login may read.
     doctor     Read-only checks of the client's setup and of the server's answers.
     index      List, describe, create and drop the indexes this login can see.
+    kv         Read or write one key's value: get, set, append, incr, delete.
     quota      Show and set a tenant's limits (the server's admin).
     tenant     Erase a tenant's data, or delete the tenant (the server's admin).
     maintenance  An index's health and checks; consolidate, reshard, overlap, reclaim.

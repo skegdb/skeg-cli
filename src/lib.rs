@@ -19,6 +19,7 @@ pub mod doctor;
 pub mod error;
 pub mod index;
 pub mod inspect;
+pub mod kv;
 pub mod maintenance;
 pub mod output;
 pub mod profile;
