@@ -335,24 +335,33 @@ fn error_ack(e: &str) -> Ack {
 }
 
 /// A batch of `n` writes answered by an array of `n` per-item answers, each
-/// judged by `item`.
+/// judged by `item`. Applied, refused and durability are kept apart: refused
+/// only when every item was; not durable when every item was applied and some
+/// are not durable; partial when some were refused and others applied.
 pub fn ack_batch(n: usize, item: fn(&Frame) -> Ack) -> impl Fn(&Frame) -> Ack {
     move |f| match f {
         Frame::Array(items) if items.len() == n => {
             let acks: Vec<Ack> = items.iter().map(item).collect();
-            if acks.contains(&Ack::Unrelated) {
+            if acks.iter().any(|a| matches!(a, Ack::Unrelated | Ack::Partial(_))) {
                 return Ack::Unrelated;
             }
-            let failed: Vec<String> = acks
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| **a != Ack::Confirmed)
-                .map(|(i, a)| format!("[{i}] {a:?}"))
-                .collect();
-            match failed.len() {
-                0 => Ack::Confirmed,
-                k if k == n => Ack::Rejected(failed.join("; ")),
-                k => Ack::Partial(format!("{} of {n} not applied: {}", k, failed.join("; "))),
+            let which = |want: fn(&Ack) -> bool| -> Vec<String> {
+                acks.iter().enumerate().filter(|(_, a)| want(a)).map(|(i, a)| format!("[{i}] {a:?}")).collect()
+            };
+            let refused = which(|a| matches!(a, Ack::Rejected(_)));
+            let not_durable = which(|a| matches!(a, Ack::NotDurable(_)));
+            let mut parts = Vec::new();
+            if !refused.is_empty() {
+                parts.push(format!("{} of {n} not applied: {}", refused.len(), refused.join("; ")));
+            }
+            if !not_durable.is_empty() {
+                parts.push(format!("{} of {n} applied but not durable: {}", not_durable.len(), not_durable.join("; ")));
+            }
+            match (refused.len(), not_durable.len()) {
+                (0, 0) => Ack::Confirmed,
+                (r, _) if r == n => Ack::Rejected(parts.join("; ")),
+                (0, _) => Ack::NotDurable(parts.join("; ")),
+                _ => Ack::Partial(parts.join("; ")),
             }
         }
         Frame::Error(e) => error_ack(e),
