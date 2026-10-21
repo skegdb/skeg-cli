@@ -339,11 +339,20 @@ mod tests {
         ServerSpec { bin }
     }
 
+    /// `spec` running in a group of its own, once its script wrote `ready`
+    /// beside itself: its traps are set by then.
     fn running(spec: &ServerSpec) -> Server {
+        let ready = spec.bin.with_extension("ready");
         let mut cmd = Command::new(&spec.bin);
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.env("READY", &ready).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        Server { child: Some(cmd.spawn().unwrap()), addr: String::new(), version: String::new(), stderr: Arc::default() }
+        let server = Server { child: Some(cmd.spawn().unwrap()), addr: String::new(), version: String::new(), stderr: Arc::default() };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "{} never got ready", spec.bin.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server
     }
 
     /// Every way a server can fail to start ends within the start's one
@@ -354,9 +363,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let limit = Duration::from_secs(2);
         for (name, body, says, left) in [
+            ("holder", "sleep 6012 & exit 0", "exited at startup", "sleep 6012"),
             ("silent", "exec sleep 6011", "did not announce its address", "sleep 6011"),
             ("dead", "exit 3", "exited at startup", "dead"),
-            ("holder", "sleep 6012 & exit 0", "exited at startup", "sleep 6012"),
         ] {
             let spec = fake(dir.path(), name, body);
             let t = Instant::now();
@@ -373,22 +382,20 @@ mod tests {
     fn a_stop_ends_within_its_deadline_and_takes_the_group() {
         let dir = tempfile::tempdir().unwrap();
         let limit = Duration::from_secs(1);
-        let deaf = running(&fake(dir.path(), "deaf", "trap '' TERM\nexec sleep 6013"));
+        let deaf = running(&fake(dir.path(), "deaf", "trap '' TERM\ntouch \"$READY\"\nexec sleep 6013"));
         let pid = deaf.child.as_ref().unwrap().id();
-        std::thread::sleep(Duration::from_millis(100));
         let t = Instant::now();
         let err = deaf.stop_within(limit).unwrap_err();
         assert!(err.to_string().contains("did not shut down in time"), "{err}");
         assert!(t.elapsed() < limit + GROUP_DRAIN, "{:?}", t.elapsed());
         assert!(!group_alive(pid), "the deaf server's group outlived its stop");
 
-        let parent = running(&fake(dir.path(), "parent", "trap 'exit 0' TERM\nsleep 6014 &\nwait"));
+        let parent = running(&fake(dir.path(), "parent", "trap 'exit 0' TERM\nsleep 6014 &\ntouch \"$READY\"\nwait"));
         let pid = parent.child.as_ref().unwrap().id();
-        std::thread::sleep(Duration::from_millis(100));
         parent.stop_within(limit).unwrap();
         assert!(!group_alive(pid), "a descendant outlived a clean stop");
 
-        let dropped = running(&fake(dir.path(), "dropped", "sleep 6015 &\nexec sleep 6016"));
+        let dropped = running(&fake(dir.path(), "dropped", "sleep 6015 &\ntouch \"$READY\"\nexec sleep 6016"));
         let pid = dropped.child.as_ref().unwrap().id();
         drop(dropped);
         assert!(!group_alive(pid), "a dropped server's group is alive");
