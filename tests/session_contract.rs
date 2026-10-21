@@ -176,7 +176,8 @@ fn no_password_source_fails_before_connecting() {
 
 /// Read frames until `want` have come or `limit` passes; the count seen.
 fn frames_within(f: &Frames, s: &mut TcpStream, buf: &mut Vec<u8>, want: usize, limit: Duration) -> usize {
-    s.set_read_timeout(Some(limit)).unwrap();
+    // A client that has gone leaves a socket whose options may not be set.
+    let _ = s.set_read_timeout(Some(limit));
     let deadline = Instant::now() + limit;
     while f.0.load(Ordering::SeqCst) < want && Instant::now() < deadline && f.next_frame(s, buf) {}
     f.0.load(Ordering::SeqCst)
@@ -293,8 +294,14 @@ fn the_reply_bound_holds_to_the_byte() {
     over.splice(1..5, *b"1014");
     let mut agg = b"*2\r\n".to_vec();
     agg.extend(bulk(500));
-    agg.extend(bulk(CAP - agg.len() - "$000\r\n\r\n".len() + 3));
-    for (what, reply, ok) in [("bulk at the bound", exact, true), ("bulk one past", over, false), ("aggregate", agg, true)] {
+    agg.extend(bulk(CAP - agg.len() - "$000\r\n\r\n".len()));
+    assert_eq!(agg.len(), CAP);
+    let mut agg_over = agg.clone();
+    agg_over.insert(agg.len() - 2, b'x');
+    let at = agg_over.len() - 2 - 505 - 6;
+    agg_over.splice(at + 1..at + 4, *b"505");
+    assert_eq!(agg_over.len(), CAP + 1);
+    for (what, reply, ok) in [("bulk at the bound", exact, true), ("bulk one past", over, false), ("aggregate at the bound", agg, true), ("aggregate one past", agg_over, false)] {
         let len = reply.len();
         let (target, _, t) = answering(vec![reply], 97);
         let mut session = Session::open_bounded(&target, None, CAP).unwrap();
