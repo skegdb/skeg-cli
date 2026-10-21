@@ -173,3 +173,81 @@ fn no_password_source_fails_before_connecting() {
     let e = skeg_cli::profile::resolve(&anonymous, &|_| None, &file).unwrap();
     assert!(credentials(&e, true, false).unwrap().is_none(), "no user, no login");
 }
+
+/// Read frames until `want` have come or `limit` passes; the count seen.
+fn frames_within(f: &Frames, s: &mut TcpStream, buf: &mut Vec<u8>, want: usize, limit: Duration) -> usize {
+    s.set_read_timeout(Some(limit)).unwrap();
+    let deadline = Instant::now() + limit;
+    while f.0.load(Ordering::SeqCst) < want && Instant::now() < deadline && f.next_frame(s, buf) {}
+    f.0.load(Ordering::SeqCst)
+}
+
+/// The answer to a write lost to an EOF well before the deadline: unknown,
+/// and the peer, still reading, sees the write once.
+#[test]
+fn a_write_whose_answer_ends_in_eof_is_unknown_and_sent_once() {
+    let (target, count, t) = peer(|s, f| {
+        let mut buf = Vec::new();
+        f.next_frame(s, &mut buf);
+        s.write_all(HELLO_MAP).unwrap();
+        f.next_frame(s, &mut buf);
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
+    });
+    let target = Target { timeout: Duration::from_secs(5), ..target };
+    let mut session = Session::open(&target, None).unwrap();
+    let start = Instant::now();
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a write answered by EOF was confirmed");
+    assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
+    assert!(start.elapsed() < Duration::from_secs(2), "the EOF was not seen before the deadline");
+    t.join().unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2, "HELLO and one SET: the write was sent again");
+}
+
+/// A reply past the bound is refused, not returned: a bulk of exactly the
+/// codec's largest payload, whose frame with its header and CRLF is past it.
+#[test]
+fn a_reply_past_the_bound_is_refused() {
+    let payload = 64usize << 20;
+    let (target, _, t) = peer(move |s, f| {
+        let mut buf = Vec::new();
+        f.next_frame(s, &mut buf);
+        s.write_all(HELLO_MAP).unwrap();
+        f.next_frame(s, &mut buf);
+        let mut reply = format!("${payload}\r\n").into_bytes();
+        reply.resize(reply.len() + payload, b'x');
+        reply.extend_from_slice(b"\r\n");
+        let _ = s.write_all(&reply);
+        frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
+    });
+    let target = Target { timeout: Duration::from_secs(20), ..target };
+    let mut session = Session::open(&target, None).unwrap();
+    let r = session.read(&[b"GET".as_slice(), b"k"]);
+    assert!(r.is_err(), "a reply of {} bytes on the wire was returned", payload + 12);
+    drop(session);
+    t.join().unwrap();
+}
+
+/// A write is confirmed by the answer its command gives, nothing else: a
+/// SET answered with a null, an integer or a push is unknown, and the
+/// session is not used again.
+#[test]
+fn a_set_answered_with_anything_but_ok_is_not_confirmed() {
+    for reply in [&b"_\r\n"[..], b":1\r\n", b">2\r\n$7\r\nmessage\r\n$1\r\nx\r\n"] {
+        let (target, count, t) = peer(move |s, f| {
+            let mut buf = Vec::new();
+            f.next_frame(s, &mut buf);
+            s.write_all(HELLO_MAP).unwrap();
+            f.next_frame(s, &mut buf);
+            s.write_all(reply).unwrap();
+            frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
+        });
+        let mut session = Session::open(&target, None).unwrap();
+        let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a SET answered out of shape was confirmed");
+        assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown), "{:?}: {}", String::from_utf8_lossy(reply), e.message);
+        assert!(session.read(&[b"PING".as_slice()]).is_err(), "a desynchronized session sent again");
+        drop(session);
+        t.join().unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2, "{:?}: the session sent after an unrelated answer", String::from_utf8_lossy(reply));
+    }
+}
