@@ -176,6 +176,10 @@ pub fn watch(
             break WatchEnd::ReaderGone;
         }
         seq += 1;
+        // The last sample ends the watch: no interval is waited after it.
+        if count.is_some_and(|c| seq >= c) {
+            break WatchEnd::Count;
+        }
         let next = started + interval;
         while Instant::now() < next && !stop.load(Ordering::SeqCst) {
             std::thread::sleep((next - Instant::now()).min(std::time::Duration::from_millis(20)));
