@@ -15,6 +15,22 @@ pub enum ErrorCode {
     Interrupted = 130,
 }
 
+impl ErrorCode {
+    /// The code's name in a JSON error.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorCode::Operational => "operational",
+            ErrorCode::Usage => "usage",
+            ErrorCode::Partial => "partial",
+            ErrorCode::Timeout => "timeout",
+            ErrorCode::Denied => "denied",
+            ErrorCode::WriteUnknown => "write_unknown",
+            ErrorCode::Interrupted => "interrupted",
+        }
+    }
+}
+
 /// What became of a write the command sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteOutcome {

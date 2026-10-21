@@ -171,10 +171,18 @@ fn run_stats(addr: &str, login: Option<&StatsLogin>) -> Result<(), String> {
     w(&s.to_string())
 }
 
-/// `profile ...`, a new command: exit 0, 1 (operational) or 2 (usage).
+/// `profile ...`, a new command: exit 0, 1 (operational) or 2 (usage). With
+/// `--json` anywhere in its arguments, a failure is a JSON v1 error on
+/// stderr, even one the parser met before it could read the rest.
 fn run_profile(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    let json = args.iter().any(|a| a == "--json");
+    let command = format!("profile {}", args.first().map_or("", String::as_str));
     let fail = |e: crate::error::CliError| {
-        e!("skeg-cli: {}", e.message);
+        if json {
+            crate::output::err(&format!("{}\n", crate::output::error_envelope(&command, &e)));
+        } else {
+            e!("skeg-cli: {}", e.message);
+        }
         CliExit { code: e.code as u8 }
     };
     let usage = |m: String| crate::error::CliError { code: crate::error::ErrorCode::Usage, message: m, write_outcome: None };

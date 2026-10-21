@@ -43,6 +43,20 @@ pub fn envelope(command: &str, target: Option<&str>, outcome: &str, data: serde_
     })
 }
 
+/// A new command's failure in the JSON v1 schema, for stderr: the stdout of
+/// a failed command stays empty.
+#[must_use]
+pub fn error_envelope(command: &str, e: &crate::error::CliError) -> serde_json::Value {
+    let write = e.write_outcome.map(|w| format!("{w:?}").to_lowercase());
+    serde_json::json!({
+        "schema_version": 1,
+        "command": command,
+        "target": null,
+        "outcome": "error",
+        "error": {"code": e.code.name(), "message": e.message, "details": null, "write_outcome": write},
+    })
+}
+
 /// An id in the JSON v1 schema: a canonical decimal string, so a reader
 /// whose numbers are doubles keeps the whole u64 range.
 #[must_use]

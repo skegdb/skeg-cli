@@ -99,14 +99,17 @@ impl Profiles {
         if self.schema_version != 1 {
             return Err(usage(format!("profiles schema {} is not 1", self.schema_version)));
         }
+        if self.profiles.len() > MAX_PROFILES {
+            return Err(usage(format!("{} profiles: at most {MAX_PROFILES}", self.profiles.len())));
+        }
         for (name, p) in &self.profiles {
             check_name(name)?;
             check_addr(&p.addr).map_err(|e| usage(format!("profile {name:?}: {}", e.message)))?;
             if p.protocol != "resp3" {
                 return Err(usage(format!("profile {name:?}: protocol {:?}: only resp3 carries a tenant login", p.protocol)));
             }
-            if p.connect_timeout_ms == Some(0) || p.timeout_ms == Some(0) {
-                return Err(usage(format!("profile {name:?}: a timeout of 0 ms is no timeout")));
+            for t in [p.connect_timeout_ms, p.timeout_ms].into_iter().flatten() {
+                check_millis(t).map_err(|m| usage(format!("profile {name:?}: {m}")))?;
             }
         }
         match &self.default {
@@ -116,42 +119,153 @@ impl Profiles {
     }
 }
 
-/// The file must be the file itself, and nobody else may change where it
-/// points a password file.
-fn check_file(path: &Path, m: &std::fs::Metadata) -> Result<(), CliError> {
-    use std::os::unix::fs::PermissionsExt;
-    if m.file_type().is_symlink() {
-        return Err(usage(format!("{} is a symlink; name the profiles file itself", path.display())));
+/// What the profiles file may hold: a document of at most this many bytes,
+/// with at most [`MAX_PROFILES`] profiles.
+pub const MAX_BYTES: usize = 1 << 20;
+pub const MAX_PROFILES: usize = 256;
+
+/// Who may have written the profiles file, judged on the descriptor that is
+/// read. The file chooses where credentials are sent, so it must be the
+/// process user's own, writable by nobody else, with no extended ACL; an ACL
+/// that cannot be read is an error, never taken for none. The contract of the
+/// engine's configuration loader (`skeg-config`'s `files.rs`, the auto file's
+/// owner rule), kept here as a minimal copy: that crate is not one the CLI
+/// may depend on.
+pub mod trust {
+    use std::os::unix::fs::MetadataExt;
+
+    /// A file's permissions and owner, as `fstat` reports them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Owner {
+        pub mode: u32,
+        pub uid: u32,
     }
-    if !m.is_file() {
-        return Err(usage(format!("{} is not a regular file", path.display())));
+
+    impl Owner {
+        #[must_use]
+        pub fn of(meta: &std::fs::Metadata) -> Self {
+            Self { mode: meta.mode(), uid: meta.uid() }
+        }
     }
-    if m.permissions().mode() & 0o022 != 0 {
-        return Err(usage(format!("{} is writable by others than its owner", path.display())));
+
+    /// The process the file is read for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Process {
+        pub euid: u32,
     }
-    Ok(())
+
+    impl Process {
+        #[must_use]
+        #[allow(unsafe_code)]
+        pub fn current() -> Self {
+            // SAFETY: geteuid takes no arguments, cannot fail and touches no memory.
+            Self { euid: unsafe { libc::geteuid() } }
+        }
+    }
+
+    /// Owned by the process user (root by root), writable by nobody else.
+    ///
+    /// # Errors
+    ///
+    /// Why the file is refused.
+    pub fn profile_file_policy(f: Owner, p: &Process) -> Result<(), String> {
+        if f.uid != p.euid {
+            return Err(format!("owned by uid {}, not the process user {}", f.uid, p.euid));
+        }
+        if f.mode & 0o022 != 0 {
+            return Err(format!("mode {:o}: writable by others than its owner", f.mode & 0o7777));
+        }
+        Ok(())
+    }
+
+    /// Whether the opened file carries an extended ACL.
+    #[cfg(target_os = "macos")]
+    #[allow(unsafe_code)]
+    pub fn extended_acl(fd: std::os::fd::RawFd) -> std::io::Result<bool> {
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: libc::c_int, ty: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+        }
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+        // SAFETY: acl_get_fd_np reads the descriptor's ACL into memory it
+        // allocates, or returns null and sets errno; a non-null result is
+        // freed once with acl_free.
+        let acl = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
+        if acl.is_null() {
+            let e = std::io::Error::last_os_error();
+            return if e.raw_os_error() == Some(libc::ENOENT) { Ok(false) } else { Err(e) };
+        }
+        unsafe { acl_free(acl) };
+        Ok(true)
+    }
+
+    /// Whether the opened file carries an access ACL beyond its mode. Only
+    /// ENODATA is an ACL known to be absent.
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    pub fn extended_acl(fd: std::os::fd::RawFd) -> std::io::Result<bool> {
+        // SAFETY: a size query: a null buffer of length 0, nothing is written.
+        let n = unsafe { libc::fgetxattr(fd, c"system.posix_acl_access".as_ptr(), std::ptr::null_mut(), 0) };
+        if n >= 0 {
+            return Ok(true);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ENODATA) { Ok(false) } else { Err(e) }
+    }
+
+    /// Elsewhere an ACL cannot be inspected, so none is assumed absent.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn extended_acl(_fd: std::os::fd::RawFd) -> std::io::Result<bool> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "ACL inspection is not implemented on this platform"))
+    }
+
+    /// What an ACL inspection allows: only a file known to carry none.
+    ///
+    /// # Errors
+    ///
+    /// An ACL present, or one that cannot be read.
+    pub fn acl_verdict(acl: std::io::Result<bool>) -> Result<(), String> {
+        match acl {
+            Ok(false) => Ok(()),
+            Ok(true) => Err("it carries an extended ACL, which may grant writing beyond its mode: refused".into()),
+            Err(e) => Err(format!("cannot read its ACL: {e}")),
+        }
+    }
 }
 
-/// Read the profiles at `path`; none when there is no file.
+/// Read the profiles at `path`, none when there is no file: one open that
+/// neither follows a link nor waits on a FIFO, then every check on that
+/// descriptor - a regular file, no extended ACL, the process user's, at most
+/// [`MAX_BYTES`] - and the read through it.
 ///
 /// # Errors
 ///
-/// A file that is a link, writable by others, malformed or invalid (usage),
-/// or that cannot be read (operational).
+/// A file refused or invalid (usage), or one that cannot be opened or read
+/// (operational).
 pub fn load(path: &Path) -> Result<Profiles, CliError> {
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Profiles { schema_version: 1, ..Profiles::default() }),
-        Err(e) => return Err(io_err(path, &e)),
-        Ok(m) => check_file(path, &m)?,
-    }
+    use std::os::fd::AsRawFd;
+    let refused = |why: String| usage(format!("{}: {why}", path.display()));
     let mut opts = OpenOptions::new();
     opts.read(true);
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW);
-    let mut file = opts.open(path).map_err(|e| io_err(path, &e))?;
-    check_file(path, &file.metadata().map_err(|e| io_err(path, &e))?)?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).map_err(|e| io_err(path, &e))?;
-    let p: Profiles = serde_json::from_str(&text).map_err(|e| usage(format!("{}: {e}", path.display())))?;
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Profiles { schema_version: 1, ..Profiles::default() }),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(refused("a symlink; name the profiles file itself".into())),
+        Err(e) => return Err(io_err(path, &e)),
+    };
+    let meta = file.metadata().map_err(|e| io_err(path, &e))?;
+    if !meta.is_file() {
+        return Err(refused("not a regular file".into()));
+    }
+    trust::acl_verdict(trust::extended_acl(file.as_raw_fd())).map_err(refused)?;
+    trust::profile_file_policy(trust::Owner::of(&meta), &trust::Process::current()).map_err(refused)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| io_err(path, &e))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(refused(format!("larger than {MAX_BYTES} bytes")));
+    }
+    let p: Profiles = serde_json::from_slice(&bytes).map_err(|e| refused(e.to_string()))?;
     p.validate()?;
     Ok(p)
 }
@@ -260,57 +374,93 @@ pub struct Effective {
     pub timeout_ms: Field<u64>,
 }
 
-fn pick<T>(flag: Option<T>, env: Option<T>, profile: Option<T>, default: Option<T>) -> Field<T> {
-    [(flag, Source::Flag), (env, Source::Env), (profile, Source::Profile), (default, Source::Default)]
-        .into_iter()
-        .find_map(|(v, s)| v.map(|v| Field { value: Some(v), source: s }))
-        .unwrap_or(Field { value: None, source: Source::Unset })
+/// A timeout's bound: positive, at most a day, so a deadline built from it
+/// cannot overflow.
+pub const MAX_TIMEOUT_MS: u64 = 86_400_000;
+
+fn check_millis(n: u64) -> Result<u64, String> {
+    if n == 0 || n > MAX_TIMEOUT_MS {
+        return Err(format!("a timeout is 1-{MAX_TIMEOUT_MS} ms, not {n}"));
+    }
+    Ok(n)
 }
 
-fn millis(what: &str, v: Option<String>) -> Result<Option<u64>, CliError> {
-    v.map(|s| match s.parse::<u64>() {
-        Ok(0) | Err(_) => Err(usage(format!("{what} {s:?} is not a positive number of milliseconds"))),
-        Ok(n) => Ok(n),
-    })
-    .transpose()
+/// A field's value as its source gave it, not yet interpreted.
+enum Raw<T> {
+    Text(String, Source, &'static str),
+    Os(OsString, Source, &'static str),
+    Typed(T, Source),
+}
+
+/// The first source that gives the field, before anything is interpreted:
+/// a source that loses is never parsed, so it cannot refuse the winner.
+fn first<T>(flag: Option<String>, flag_name: &'static str, env: Option<OsString>, var: &'static str, profile: Option<T>, default: Option<T>) -> Option<Raw<T>> {
+    flag.map(|v| Raw::Text(v, Source::Flag, flag_name))
+        .or_else(|| env.map(|v| Raw::Os(v, Source::Env, var)))
+        .or_else(|| profile.map(|v| Raw::Typed(v, Source::Profile)))
+        .or_else(|| default.map(|v| Raw::Typed(v, Source::Default)))
+}
+
+/// The winning raw value as `T`: text read as UTF-8, named by its source
+/// when it is not, then `parse`d.
+fn interpret<T>(raw: Option<Raw<T>>, parse: impl Fn(&str) -> Result<T, String>) -> Result<Field<T>, CliError> {
+    let text = |v: &str, s, name: &str| parse(v).map(|v| Field { value: Some(v), source: s }).map_err(|m| usage(format!("{name}: {m}")));
+    match raw {
+        None => Ok(Field { value: None, source: Source::Unset }),
+        Some(Raw::Typed(v, s)) => Ok(Field { value: Some(v), source: s }),
+        Some(Raw::Text(v, s, name)) => text(&v, s, name),
+        Some(Raw::Os(v, s, name)) => text(v.to_str().ok_or_else(|| usage(format!("{name} is not UTF-8")))?, s, name),
+    }
+}
+
+fn millis_text(v: &str) -> Result<u64, String> {
+    check_millis(v.parse::<u64>().map_err(|_| format!("{v:?} is not a number of milliseconds"))?)
 }
 
 /// Each connection field from its first source: `flags`, the client
-/// environment (`SKEG_CLIENT__*`), the selected profile, the default.
+/// environment (`SKEG_CLIENT__*`), the selected profile, the default. Only
+/// the winning source is interpreted; a path keeps its bytes.
 ///
 /// # Errors
 ///
-/// A profile named and absent, an address that is not `IP:PORT`, or a
-/// timeout that is not a positive number (usage).
+/// A profile named and absent; a winning value that is not UTF-8 where text
+/// is wanted, an address that is not `IP:PORT`, or a timeout out of range
+/// (usage).
 pub fn resolve(flags: &Flags, env: &dyn Fn(&str) -> Option<OsString>, file: &Profiles) -> Result<Effective, CliError> {
-    let var = |k: &str| env(k).map(|v| v.to_string_lossy().into_owned());
-    let name = flags.profile.clone().or_else(|| var("SKEG_CLIENT__PROFILE")).or_else(|| file.default.clone());
+    let name = match (&flags.profile, env("SKEG_CLIENT__PROFILE")) {
+        (Some(n), _) => Some(n.clone()),
+        (None, Some(v)) => Some(v.into_string().map_err(|_| usage("SKEG_CLIENT__PROFILE is not UTF-8"))?),
+        (None, None) => file.default.clone(),
+    };
     let p = match &name {
         Some(n) => Some(file.profiles.get(n).ok_or_else(|| usage(format!("no profile {n:?} in the profiles file")))?),
         None => None,
     };
-    let addr = pick(flags.addr.clone(), var("SKEG_CLIENT__ADDR"), p.map(|p| p.addr.clone()), None);
-    if let Some(a) = &addr.value {
-        check_addr(a)?;
-    }
+    let addr_text = |v: &str| check_addr(v).map(|()| v.to_owned()).map_err(|e| e.message);
+    let password_file = match (&flags.password_file, env("SKEG_CLIENT__PASSWORD_FILE"), p.and_then(|p| p.password_file.clone())) {
+        (Some(f), _, _) => Field { value: Some(f.clone()), source: Source::Flag },
+        (None, Some(v), _) => Field { value: Some(PathBuf::from(v)), source: Source::Env },
+        (None, None, Some(f)) => Field { value: Some(f), source: Source::Profile },
+        (None, None, None) => Field { value: None, source: Source::Unset },
+    };
     Ok(Effective {
+        addr: interpret(first(flags.addr.clone(), "--addr", env("SKEG_CLIENT__ADDR"), "SKEG_CLIENT__ADDR", p.map(|p| p.addr.clone()), None), addr_text)?,
+        user: interpret(first(flags.user.clone(), "--user", env("SKEG_CLIENT__USER"), "SKEG_CLIENT__USER", p.and_then(|p| p.user.clone()), None), |v| Ok(v.to_owned()))?,
+        password_file,
+        connect_timeout_ms: interpret(
+            first(flags.connect_timeout_ms.clone(), "--connect-timeout", env("SKEG_CLIENT__CONNECT_TIMEOUT_MS"), "SKEG_CLIENT__CONNECT_TIMEOUT_MS", p.and_then(|p| p.connect_timeout_ms), Some(CONNECT_TIMEOUT_MS)),
+            millis_text,
+        )?,
+        timeout_ms: interpret(
+            first(flags.timeout_ms.clone(), "--timeout", env("SKEG_CLIENT__TIMEOUT_MS"), "SKEG_CLIENT__TIMEOUT_MS", p.and_then(|p| p.timeout_ms), Some(TIMEOUT_MS)),
+            millis_text,
+        )?,
         profile: name,
-        user: pick(flags.user.clone(), var("SKEG_CLIENT__USER"), p.and_then(|p| p.user.clone()), None),
-        password_file: pick(flags.password_file.clone(), var("SKEG_CLIENT__PASSWORD_FILE").map(PathBuf::from), p.and_then(|p| p.password_file.clone()), None),
-        connect_timeout_ms: pick(
-            millis("--connect-timeout", flags.connect_timeout_ms.clone())?,
-            millis("SKEG_CLIENT__CONNECT_TIMEOUT_MS", var("SKEG_CLIENT__CONNECT_TIMEOUT_MS"))?,
-            p.and_then(|p| p.connect_timeout_ms),
-            Some(CONNECT_TIMEOUT_MS),
-        ),
-        timeout_ms: pick(
-            millis("--timeout", flags.timeout_ms.clone())?,
-            millis("SKEG_CLIENT__TIMEOUT_MS", var("SKEG_CLIENT__TIMEOUT_MS"))?,
-            p.and_then(|p| p.timeout_ms),
-            Some(TIMEOUT_MS),
-        ),
-        addr,
     })
+}
+
+fn millis(what: &str, v: Option<String>) -> Result<Option<u64>, CliError> {
+    v.map(|s| millis_text(&s).map_err(|m| usage(format!("{what}: {m}")))).transpose()
 }
 
 /// The profile `add` makes from `flags`.
