@@ -50,6 +50,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
     {
         return run_index(&a[1..], &|k| std::env::var_os(k));
     }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("quota")
+    {
+        return run_quota(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -618,4 +623,97 @@ fn run_index_write(args: &[String], command: &str, create: bool, c: &args::Clien
 
 fn spec_json(s: &crate::index::Create) -> serde_json::Value {
     serde_json::json!({"dim": s.dim, "kind": s.kind, "backend": s.backend, "persistence": s.persistence, "l": s.l, "if_not_exists": s.if_not_exists})
+}
+
+/// `quota show TENANT` and `quota set TENANT --max-vectors V --max-disk-bytes V`.
+fn run_quota(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    use crate::quota::{Limit, limits_json};
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let verb = args.first().map(String::as_str);
+    let command = format!("quota {}", verb.unwrap_or(""));
+    let fail = |e: CliError| new_failure(args, &command, &e);
+    if matches!(verb, None | Some("-h" | "--help")) {
+        return w(args::QUOTA_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 });
+    }
+    let (mut mv, mut md, mut rest) = (None, None, Vec::new());
+    let mut it = args[1..].iter();
+    while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--max-vectors" => &mut mv,
+            "--max-disk-bytes" => &mut md,
+            _ => {
+                rest.push(a.clone());
+                continue;
+            }
+        };
+        if slot.is_some() {
+            return fail(usage(format!("'{a}' is given twice")));
+        }
+        let Some(v) = it.next() else { return fail(usage(format!("missing value for '{a}'"))) };
+        match Limit::parse_arg(v) {
+            Ok(l) => *slot = Some(l),
+            Err(m) => return fail(usage(format!("{a}: {m}"))),
+        }
+    }
+    let c = match args::parse_client(&rest, args::QUOTA_USAGE) {
+        Ok(Some(c)) => c,
+        Ok(None) => return w(args::QUOTA_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(m) => return fail(usage(m)),
+    };
+    let [tenant] = c.operands.as_slice() else { return fail(usage(format!("'{command}' takes one tenant name"))) };
+    let requested = match (verb, mv, md) {
+        (Some("show"), None, None) => None,
+        (Some("show"), ..) => return fail(usage("'quota show' takes no limit".to_owned())),
+        (Some("set"), Some(v), Some(d)) => Some((v, d)),
+        (Some("set"), ..) => return fail(usage("'quota set' takes both --max-vectors and --max-disk-bytes".to_owned())),
+        (Some(other), ..) => return fail(usage(format!("unknown quota command '{other}'\n\n{}", args::QUOTA_USAGE))),
+        (None, ..) => unreachable!("help handled above"),
+    };
+    let (e, mut s) = match client_session(&c, env) {
+        Ok(t) => t,
+        Err(e) => return fail(e),
+    };
+    let target = e.addr.value.clone();
+    let (data, outcome, code) = match requested {
+        None => match crate::quota::show(&mut s, tenant) {
+            Ok(l) => (serde_json::json!({"tenant": tenant, "observed": limits_json(l)}), "ok", 0),
+            Err(e) => return fail(e),
+        },
+        Some((v, d)) => match crate::quota::set(&mut s, tenant, v, d) {
+            Ok(set) => {
+                let verified = set.observed.is_ok();
+                let observed = set.observed.as_ref().map_or(serde_json::Value::Null, |l| limits_json(*l));
+                let mut data = serde_json::json!({"tenant": tenant, "requested": limits_json((v, d)), "observed": observed, "durable": set.durable, "verified": verified});
+                if let Err(err) = &set.observed {
+                    data["read_back_error"] = serde_json::json!(err.message);
+                }
+                let outcome = match (set.durable, verified) {
+                    (true, true) => "ok",
+                    (_, false) => "applied_unverified",
+                    (false, true) => "applied_not_durable",
+                };
+                (data, outcome, if outcome == "ok" { 0 } else { ErrorCode::Partial as u8 })
+            }
+            Err(e) => return fail(e),
+        },
+    };
+    let text = if c.json {
+        format!("{}\n", crate::output::envelope(&command, target.as_deref(), outcome, data, &[]))
+    } else {
+        let lim = |v: &serde_json::Value, k: &str| crate::output::cell(v[k].as_str().unwrap_or("-"));
+        let mut t = format!("tenant {}\n", crate::output::cell(tenant));
+        if let Some(r) = data.get("requested") {
+            t += &format!("requested: max_vectors {} max_disk_bytes {}\n", lim(r, "max_vectors"), lim(r, "max_disk_bytes"));
+        }
+        match data.get("observed").filter(|o| !o.is_null()) {
+            Some(o) => t += &format!("observed:  max_vectors {} max_disk_bytes {}\n", lim(o, "max_vectors"), lim(o, "max_disk_bytes")),
+            None => t += "observed:  not read back (applied, unverified)\n",
+        }
+        if data["durable"] == false {
+            t += "note: applied, not durable yet (NOTDURABLE)\n";
+        }
+        t
+    };
+    w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code })
 }

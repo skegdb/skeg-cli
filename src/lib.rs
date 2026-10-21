@@ -21,6 +21,7 @@ pub mod index;
 pub mod inspect;
 pub mod output;
 pub mod profile;
+pub mod quota;
 mod lock;
 pub mod resp;
 pub mod server;

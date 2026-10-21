@@ -344,3 +344,36 @@ fn index_commands_against_the_named_binary() {
     assert_eq!(run(&["drop", "idx", "--yes"]).status.code(), Some(1), "a second drop was not an absent index");
     stop(g);
 }
+
+/// quota from the binary against the named server: the admin sets and reads
+/// back; 0 stays 0; the tenant itself is refused.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn quota_commands_against_the_named_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, store) = (dir.path().join("data"), dir.path().join("auth.kdb"));
+    let (root, alice) = (password(dir.path(), "root"), password(dir.path(), "alice"));
+    let s = store.to_str().unwrap();
+    for args in [
+        vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", root.to_str().unwrap()],
+        vec!["auth", "user", "create", "--store", s, "--user", "alice", "--tenant", "acme", "--password-file", alice.to_str().unwrap()],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(&args).args(CHEAP).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (g, addr) = start(&data, &["--tenant-auth", s, "--tenant-strict", "--admin-tenant", "ops"]);
+    let run = |user: &str, pw: &Path, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
+        c.arg("quota").args(args).args(["--addr", &addr, "--user", user, "--password-file", pw.to_str().unwrap(), "--client-config", "/nonexistent/skeg-ux05/client.json", "--json"]);
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let o = run("root", &root, &["set", "acme", "--max-vectors", "0", "--max-disk-bytes", "unlimited"]);
+    assert_eq!(o.status.code(), Some(0), "set: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((j["data"]["observed"]["max_vectors"].as_str(), j["data"]["observed"]["max_disk_bytes"].as_str()), (Some("0"), Some("unlimited")), "{j}");
+    let o = run("root", &root, &["show", "acme"]);
+    assert_eq!(o.status.code(), Some(0), "show: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(run("alice", &alice, &["show", "acme"]).status.code(), Some(5), "the tenant read its own quota as admin");
+    assert_eq!(run("root", &root, &["show", "nobody"]).status.code(), Some(1));
+    stop(g);
+}

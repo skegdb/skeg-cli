@@ -26,6 +26,7 @@ COMMANDS:
     status     Whether a server answers, who it says it is, and what this login may read.
     doctor     Read-only checks of the client's setup and of the server's answers.
     index      List, describe, create and drop the indexes this login can see.
+    quota      Show and set a tenant's limits (the server's admin).
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -909,3 +910,23 @@ pub fn take_index_write(args: &[String]) -> Result<(IndexWrite, Vec<String>), St
     }
     Ok((w, rest))
 }
+
+pub const QUOTA_USAGE: &str = "skeg-cli quota - a tenant's limits, as the server's admin
+
+USAGE:
+    skeg-cli quota show TENANT [--json] [connection flags]
+    skeg-cli quota set TENANT --max-vectors N|unlimited --max-disk-bytes N|unlimited
+                       [--json] [connection flags]
+
+A limit is a whole number up to 18446744073709551615 or `unlimited`; 0 is a
+limit of nothing, not unlimited. `set` takes both limits, sends them once and
+reads them back: it shows the limits asked for and the limits the server then
+holds. Lowering a limit below what a tenant already holds can refuse its next
+writes. Needs a server with a tenant backend and its admin login.
+
+Exit 0; 3 when the limits were applied but are not durable yet (NOTDURABLE) or
+could not be read back; 5 when the server refuses this login; 6 when the
+answer to a set was lost (it is not sent again: check with `quota show`); 1 for
+an unknown tenant, a refusal (serve mode among them) or an unreadable answer;
+2 for a usage error.
+";
