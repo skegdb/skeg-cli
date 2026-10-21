@@ -160,3 +160,35 @@ fn a_busy_server_is_not_retried() {
     assert_eq!(maintenance(&addr, &["run", "overlap", "idx", "--tau", "-1"]).status.code(), Some(2));
     assert!(sent.lock().unwrap().is_empty());
 }
+
+/// CHECK confirms health only by its OK marker: an empty answer, or one of
+/// blank lines, is unreadable, never "no problems".
+#[test]
+fn an_empty_check_is_not_a_clean_one() {
+    for (what, text) in [("empty", ""), ("blank lines", "\n\n")] {
+        let (addr, _) = peer(vec![("SKEG.HEALTH", On::Reply(bulk("state OK\n"))), ("SKEG.CHECK", On::Reply(bulk(text)))]);
+        let o = maintenance(&addr, &["status", "idx", "--check"]);
+        assert_eq!(o.status.code(), Some(1), "{what}: {}", String::from_utf8_lossy(&o.stdout));
+    }
+}
+
+/// A job's error after it started does not prove nothing changed: unknown
+/// (exit 6), sent once; NOTDURABLE keeps what it says; a refusal sure to come
+/// before any effect stays a refusal.
+#[test]
+fn a_job_error_is_not_taken_for_nothing_applied() {
+    for (what, name, args, reply, code, outcome) in [
+        ("reshard failing in its moves", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], &b"-ERR storage error: shard 3: io error\r\n"[..], 6, Some("unknown")),
+        ("reclaim failing part way", "SKEG.RECLAIM", vec!["run", "reclaim", "--yes"], b"-ERR storage error: shard 2: compaction failed\r\n", 6, Some("unknown")),
+        ("reshard not durable", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], b"-NOTDURABLE moved but not yet durable\r\n", 3, Some("confirmed")),
+        ("too few vectors", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], b"-ERR storage error: not enough live vectors to train a router: 0\r\n", 1, Some("rejected")),
+        ("no router yet", "SKEG.VINDEX.OVERLAP", vec!["run", "overlap", "idx"], b"-ERR storage error: vindex 'x::idx' has no semantic router; reshard first\r\n", 1, Some("rejected")),
+    ] {
+        let (addr, sent) = peer(vec![(name, On::Reply(reply.to_vec()))]);
+        let o = maintenance(&addr, &args);
+        assert_eq!(o.status.code(), Some(code), "{what}: {}", String::from_utf8_lossy(&o.stderr));
+        let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+        assert_eq!(e["error"]["write_outcome"].as_str(), outcome, "{what}: {e}");
+        assert_eq!(named(&sent, name), 1, "{what}: sent again");
+    }
+}
