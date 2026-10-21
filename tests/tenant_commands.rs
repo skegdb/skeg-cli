@@ -256,3 +256,17 @@ fn the_terminal_confirmation_names_the_command_and_its_target() {
     assert_eq!(count(&at_asked, "SKEG.TENANT.DELETE"), 1, "the delete missed the target the question named");
     assert!(at_other.lock().unwrap().is_empty(), "the delete reached another target");
 }
+
+/// ERASE in serve mode is refused by the storage layer's wording: a refusal
+/// before anything is applied, not a stop part way; other storage errors stay
+/// partial.
+#[test]
+fn an_erase_refused_in_serve_mode_applied_nothing() {
+    let (addr, _) = peer(b"-ERR storage error: server is in serve mode (read-only)\r\n");
+    let o = tenant(&addr, &["erase", "acme", "--yes"]);
+    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
+    let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
+    assert_eq!(e["error"]["write_outcome"], "rejected", "{e}");
+    let (addr, _) = peer(b"-ERR storage error: disk full\r\n");
+    assert_eq!(tenant(&addr, &["erase", "acme", "--yes"]).status.code(), Some(3));
+}
