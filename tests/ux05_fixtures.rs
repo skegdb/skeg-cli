@@ -21,7 +21,16 @@ use skeg_resp3::Frame;
 mod child;
 
 const CHEAP: [&str; 6] = ["--argon2-memory-kib", "8", "--argon2-iterations", "1", "--argon2-parallelism", "1"];
-const VARYING: [&str; 9] = ["created_at", "incarnation", "base_written_at", "bytes_disk", "bytes_ram", "bytes_mapped", "query_cache_bytes", "query_cache_budget", "version"];
+/// The fields that change from run to run, by the route that answers them:
+/// their value is hidden, their type is not.
+const VARYING: [(&str, &[&str]); 1] = [(
+    "SKEG.VINDEX.INFO",
+    &["created_at", "incarnation", "base_written_at", "bytes_disk", "bytes_ram", "bytes_mapped", "query_cache_bytes", "query_cache_budget"],
+)];
+
+/// The fixture's tenants: their ids, and the names they are shown by. An id
+/// that is not one of them is kept as it is.
+const TENANTS: [&str; 2] = ["acme", "ops"];
 
 fn server_bin() -> PathBuf {
     PathBuf::from(std::env::var_os("SKEG_CLI_TEST_SERVER").expect("needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"))
@@ -33,39 +42,48 @@ fn sha_prefix(p: &Path) -> String {
     digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// A run of exactly 32 hex digits (a tenant id) replaced by `<hex>`; a
-/// longer or shorter run is kept as it is.
-fn unhex(s: &str) -> String {
-    let b = s.as_bytes();
-    let (mut out, mut i) = (String::new(), 0);
-    while i < b.len() {
-        let run = b[i..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
-        if run == 32 {
-            out.push_str("<hex>");
-        } else {
-            out.push_str(&s[i..i + run.max(1)]);
-        }
-        i += run.max(1);
-    }
-    out
+/// `s` with each fixture tenant's id shown by its name.
+fn tenants(s: &str) -> String {
+    TENANTS.iter().fold(s.to_owned(), |s, t| s.replace(&skeg_tenant::TenantId::from_name(t).to_string(), &format!("<tenant:{t}>")))
 }
 
-fn shape(f: &Frame) -> serde_json::Value {
-    use serde_json::json;
+fn kind(f: &Frame) -> &'static str {
     match f {
-        Frame::Simple(s) => json!({"simple": s}),
-        Frame::Error(e) => json!({"error": unhex(e)}),
+        Frame::Simple(_) => "simple",
+        Frame::Error(_) => "error",
+        Frame::Integer(_) => "integer",
+        Frame::Bulk(_) => "bulk",
+        Frame::Null => "null",
+        Frame::Boolean(_) => "boolean",
+        Frame::Double(_) => "double",
+        Frame::Array(_) => "array",
+        Frame::Map(_) => "map",
+        Frame::Set(_) => "set",
+        Frame::Push(_) => "push",
+        _ => "other",
+    }
+}
+
+/// `f` as `route` answered it, kept as a shape: the fixture tenants' ids by
+/// name, the route's varying fields by their type, everything else as it is.
+fn shape_in(route: &str, f: &Frame) -> serde_json::Value {
+    use serde_json::json;
+    let varying: &[&str] = VARYING.iter().find(|(r, _)| *r == route).map_or(&[], |(_, v)| v);
+    let all = |a: &[Frame]| a.iter().map(|x| shape_in(route, x)).collect::<Vec<_>>();
+    match f {
+        Frame::Simple(s) => json!({"simple": tenants(s)}),
+        Frame::Error(e) => json!({"error": tenants(e)}),
         Frame::Integer(i) => json!({"integer": i}),
-        Frame::Bulk(b) => json!({"bulk": unhex(&String::from_utf8_lossy(b))}),
+        Frame::Bulk(b) => json!({"bulk": tenants(&String::from_utf8_lossy(b))}),
         Frame::Null => json!("null"),
         Frame::Boolean(b) => json!({"boolean": b}),
-        Frame::Double(_) => json!("double"),
-        Frame::Array(a) => json!({"array": a.iter().map(shape).collect::<Vec<_>>()}),
-        Frame::Set(a) => json!({"set": a.iter().map(shape).collect::<Vec<_>>()}),
-        Frame::Push(a) => json!({"push": a.iter().map(shape).collect::<Vec<_>>()}),
+        Frame::Double(d) => json!({"double": d}),
+        Frame::Array(a) => json!({"array": all(a)}),
+        Frame::Set(a) => json!({"set": all(a)}),
+        Frame::Push(a) => json!({"push": all(a)}),
         Frame::Map(m) => json!({"map": m.iter().map(|(k, v)| {
             let key = skeg_cli::resp::text(k);
-            let value = if VARYING.contains(&key.as_str()) { json!("<varies>") } else { shape(v) };
+            let value = if varying.contains(&key.as_str()) { json!({"varies": kind(v)}) } else { shape_in(route, v) };
             json!([key, value])
         }).collect::<Vec<_>>()}),
         _ => json!("other"),
@@ -124,7 +142,7 @@ struct Book(Vec<serde_json::Value>);
 impl Book {
     fn case(&mut self, name: &str, who: &str, c: &mut Conn, args: &[&str]) {
         let f = c.call(args).unwrap();
-        self.0.push(serde_json::json!({"case": name, "as": who, "command": args, "reply": shape(&f)}));
+        self.0.push(serde_json::json!({"case": name, "as": who, "command": args, "reply": shape_in(args[0], &f)}));
     }
 }
 
@@ -270,9 +288,4 @@ fn the_normalizer_keeps_what_matters() {
     // What it hides: a dynamic field's value, the fixture tenant's id.
     assert_eq!(shape_in("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(1))), shape_in("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(2))));
     assert!(shape_in("SKEG.WHOAMI", &bulk(&format!("tenant={acme} mode=x"))).to_string().contains("<tenant:acme>"));
-}
-
-/// The shape as the route-blind normalizer gave it: what the red runs against.
-fn shape_in(_route: &str, f: &Frame) -> serde_json::Value {
-    shape(f)
 }
