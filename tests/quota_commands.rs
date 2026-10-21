@@ -170,3 +170,27 @@ fn a_set_refused_in_serve_mode_is_refused() {
     let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
     assert_eq!(e["error"]["write_outcome"], "rejected", "{e}");
 }
+
+/// A read-back that succeeds with other limits than asked for: read, but not
+/// matching - the difference named, exit 3, the set not sent again; with
+/// NOTDURABLE too, both outcomes kept.
+#[test]
+fn a_read_back_with_other_limits_is_named_as_such() {
+    let (addr, sent) = peer(vec![("SKEG.QUOTA.SET", On::Reply(b"+OK\r\n".to_vec())), ("SKEG.QUOTA.GET", On::Reply(b"*2\r\n$2\r\n50\r\n$1\r\n*\r\n".to_vec()))]);
+    let o = quota(&addr, &["set", "acme", "--max-vectors", "100", "--max-disk-bytes", "unlimited"]);
+    assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+    let j = out(&o);
+    let d = &j["data"];
+    assert_eq!((d["verified"].as_bool(), d["matches_requested"].as_bool(), j["outcome"].as_str()), (Some(true), Some(false), Some("applied_differs")), "{j}");
+    assert_eq!((d["differs"]["max_vectors"]["requested"].as_str(), d["differs"]["max_vectors"]["observed"].as_str()), (Some("100"), Some("50")), "{j}");
+    assert!(d["differs"].get("max_disk_bytes").is_none(), "{j}");
+    assert_eq!(sent_named(&sent, "SKEG.QUOTA.SET").len(), 1, "the set was sent again");
+    let (addr, _) = peer(vec![
+        ("SKEG.QUOTA.SET", On::Reply(b"-NOTDURABLE setting quotas applied but not yet durable\r\n".to_vec())),
+        ("SKEG.QUOTA.GET", On::Reply(b"*2\r\n$2\r\n50\r\n$1\r\n*\r\n".to_vec())),
+    ]);
+    let o = quota(&addr, &["set", "acme", "--max-vectors", "100", "--max-disk-bytes", "unlimited"]);
+    assert_eq!(o.status.code(), Some(3));
+    let d = out(&o)["data"].clone();
+    assert_eq!((d["durable"].as_bool(), d["matches_requested"].as_bool()), (Some(false), Some(false)), "{d}");
+}
