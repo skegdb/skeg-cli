@@ -45,7 +45,9 @@ fn lflag(f: &File) -> libc::tcflag_t {
     // SAFETY: termios is plain data, filled by tcgetattr for an open descriptor.
     let mut t: libc::termios = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::tcgetattr(f.as_raw_fd(), &raw mut t) }, 0);
-    t.c_lflag
+    // The bits the prompt changes: the kernel may add others of its own
+    // (macOS sets PENDIN when line editing comes back with input pending).
+    t.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN)
 }
 
 #[allow(unsafe_code)]
@@ -112,6 +114,9 @@ fn a_mode_that_cannot_be_set_stops_the_prompt_before_it_reads() {
     let p = pty();
     let before = lflag(&p.slave);
     let refuse = |_: i32, _: &libc::termios| Err(std::io::Error::other("refused by the test"));
+    // Typed already: a prompt that went on regardless would read it and return.
+    (&p.master).write_all(b"pw\r").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
     let r = prompt_on(&p.slave, "ops", &refuse);
     assert_eq!(r.expect_err("a prompt without its mode read a password").code, ErrorCode::Operational);
     assert!(!shown(&p).contains("password for"), "the prompt asked with echo on");
