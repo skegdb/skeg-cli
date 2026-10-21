@@ -5,7 +5,7 @@
 //! nothing and sends its report nowhere; a password file is judged by its
 //! metadata, and a password is read only to log in.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Value, json};
 use skeg_resp3::Frame;
@@ -30,14 +30,24 @@ fn unavailable(reason: &str) -> Value {
 pub fn doctor(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Option<std::ffi::OsString>, local: bool) -> (Value, bool) {
     let mut sections = serde_json::Map::new();
     let (client, effective) = client(profiles, flags, env);
-    let password = effective.as_ref().and_then(password_usable);
+    let credential = effective.as_ref().map(credential);
+    let client = match &credential {
+        Some(Credential::Refused(reason, message)) if client["status"] == "ok" => problem(reason, *message),
+        _ => client,
+    };
     sections.insert("client".into(), client);
     let mut session = None;
-    let connection = match &effective {
-        None => unavailable("no_client_setup"),
-        Some(e) if e.addr.value.is_none() => unavailable("no_address"),
-        Some(e) => {
-            let login = e.user.value.clone().zip(password).map(|(user, pw)| Login { user, password: Secret::new(pw) });
+    let connection = match (&effective, credential) {
+        (None, _) | (_, None) => unavailable("no_client_setup"),
+        (Some(e), _) if e.addr.value.is_none() => unavailable("no_address"),
+        // A user whose password cannot be used: the connection is not
+        // checked at all, never with an anonymous login in its place.
+        (Some(_), Some(Credential::Refused(..))) => unavailable("credentials_unusable"),
+        (Some(e), Some(c)) => {
+            let login = match c {
+                Credential::Available(l) => Some(l),
+                _ => None,
+            };
             match Target::from_effective(e).and_then(|t| Session::open(&t, login.as_ref())) {
                 Ok(s) => {
                     session = Some(s);
@@ -114,11 +124,32 @@ fn password_file_state(p: &Path) -> Result<(), (&'static str, &'static str)> {
     Ok(())
 }
 
-/// The password to log in with, read only from a password file that passes.
-fn password_usable(e: &Effective) -> Option<Vec<u8>> {
-    let p: PathBuf = e.password_file.value.clone()?;
-    password_file_state(&p).ok()?;
-    crate::auth::secret::read_secret(&crate::auth::secret::SecretSource::File(p)).ok()
+/// The login a resolved connection asks for.
+enum Credential {
+    /// No user: an anonymous connection is what was asked.
+    NotRequired,
+    Available(Login),
+    /// A user whose password cannot be used: why, never the password or its path.
+    Refused(&'static str, &'static str),
+}
+
+/// The credential of `e`: its password read only from a password file that
+/// passes, and any failure to read it a refusal, not an absent login.
+fn credential(e: &Effective) -> Credential {
+    let Some(user) = e.user.value.clone() else { return Credential::NotRequired };
+    let Some(p) = e.password_file.value.clone() else {
+        return Credential::Refused("no_password_source", "a user with no password file: doctor does not prompt");
+    };
+    if let Err((reason, message)) = password_file_state(&p) {
+        return Credential::Refused(reason, message);
+    }
+    use crate::auth::secret::{SecretError, SecretSource, read_secret};
+    match read_secret(&SecretSource::File(p)) {
+        Ok(pw) => Credential::Available(Login { user, password: Secret::new(pw) }),
+        Err(SecretError::Empty) => Credential::Refused("password_empty", "the password file holds an empty password"),
+        Err(SecretError::TooLarge) => Credential::Refused("password_too_large", "the password file is larger than a password may be"),
+        Err(_) => Credential::Refused("password_unreadable", "the password file cannot be read as a password"),
+    }
 }
 
 /// What the server says it is: a 0.8 server, its version named.
