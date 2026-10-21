@@ -13,6 +13,7 @@
 pub mod args;
 pub mod auth;
 pub mod backup;
+pub mod batch;
 pub mod build;
 pub mod dispatch;
 pub mod doctor;

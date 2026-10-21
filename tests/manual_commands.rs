@@ -496,3 +496,166 @@ fn a_npy_vector_must_be_one_row() {
     assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(sent(&rx).is_empty());
 }
+
+// ── batches ──────────────────────────────────────────────────────────
+
+fn records(o: &Output) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(&o.stdout).lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l:?}"))).collect()
+}
+
+fn statuses(recs: &[serde_json::Value]) -> Vec<String> {
+    recs.iter().filter(|r| r["type"] == "result").map(|r| r["status"].as_str().unwrap().to_owned()).collect()
+}
+
+fn summary(recs: &[serde_json::Value]) -> &serde_json::Value {
+    let s = recs.last().unwrap();
+    assert_eq!(s["type"], "summary", "the last record is the summary: {s}");
+    s
+}
+
+#[test]
+fn kv_batch_sends_one_command_per_line_never_mset_and_reports_each() {
+    let input = concat!(
+        r#"{"op":"set","key":"a","value":"1"}"#, "\n",
+        r#"{"op":"set","key":"b","value_base64":"AP8="}"#, "\n",
+        r#"{"op":"incr","key":"n","by":"-2"}"#, "\n",
+        r#"{"op":"append","key":"a","value":"x"}"#, "\n",
+    );
+    let (addr, rx) = peer(vec![r("+OK\r\n"), r("+OK\r\n"), r(":-2\r\n"), r(":2\r\n")]);
+    let o = cli(&addr, &["kv", "batch", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let recs = records(&o);
+    assert_eq!(statuses(&recs), ["applied"; 4]);
+    assert_eq!((recs[2]["line"].as_u64(), recs[2]["value"].as_str()), (Some(3), Some("-2")));
+    assert_eq!(summary(&recs)["applied"].as_u64(), Some(4));
+    assert_eq!(
+        sent(&rx),
+        vec![cmd(&[b"SET", b"a", b"1"]), cmd(&[b"SET", b"b", &[0, 0xff]]), cmd(&[b"INCRBY", b"n", b"-2"]), cmd(&[b"APPEND", b"a", b"x"])]
+    );
+}
+
+#[test]
+fn kv_batch_goes_on_after_a_refusal_and_stops_after_an_unknown() {
+    let input = "{\"op\":\"incr\",\"key\":\"k\"}\n{\"op\":\"set\",\"key\":\"a\",\"value\":\"1\"}\n{\"op\":\"set\",\"key\":\"b\",\"value\":\"2\"}\n{\"op\":\"set\",\"key\":\"c\",\"value\":\"3\"}\n";
+    let (addr, rx) = peer(vec![r("-ERR value is not an integer or out of range\r\n"), r("+OK\r\n"), Then::Hang]);
+    let o = cli(&addr, &["kv", "batch", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(6), "{}", String::from_utf8_lossy(&o.stderr));
+    let recs = records(&o);
+    assert_eq!(statuses(&recs), ["refused", "applied", "unknown", "not_sent"]);
+    assert!(recs[0]["error"].as_str().unwrap().contains("not an integer"));
+    let s = summary(&recs);
+    assert_eq!((s["refused"].as_u64(), s["unknown"].as_u64(), s["not_sent"].as_u64(), s["resume_at"].as_u64()), (Some(1), Some(1), Some(1), Some(3)), "{s}");
+    assert_eq!(sent(&rx).len(), 3, "nothing after the unknown line");
+
+    let (addr, _) = peer(vec![r("-ERR value is not an integer or out of range\r\n")]);
+    assert_eq!(cli(&addr, &["kv", "batch", "--from", "-"], Some(b"{\"op\":\"incr\",\"key\":\"k\"}\n")).status.code(), Some(3));
+}
+
+#[test]
+fn kv_batch_stops_at_a_line_that_does_not_parse() {
+    let input = "{\"op\":\"set\",\"key\":\"a\",\"value\":\"1\"}\n{\"op\":\"set\",\"key\":\"b\"}\n{\"op\":\"set\",\"key\":\"c\",\"value\":\"3\"}\n";
+    let (addr, rx) = peer(vec![r("+OK\r\n")]);
+    let o = cli(&addr, &["kv", "batch", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(1));
+    let recs = records(&o);
+    assert_eq!(statuses(&recs), ["applied", "not_sent", "not_sent"]);
+    let s = summary(&recs);
+    assert_eq!(s["parse_error"]["line"].as_u64(), Some(2), "{s}");
+    assert_eq!(sent(&rx).len(), 1);
+}
+
+#[test]
+fn kv_batch_deletes_need_yes() {
+    let input = b"{\"op\":\"delete\",\"key\":\"a\"}\n";
+    let (addr, rx) = peer(vec![]);
+    let o = cli(&addr, &["kv", "batch", "--from", "-"], Some(input));
+    assert_eq!(o.status.code(), Some(1));
+    assert!(sent(&rx).is_empty());
+    let (addr, rx) = peer(vec![r(":1\r\n")]);
+    assert_eq!(cli(&addr, &["kv", "batch", "--from", "-", "--yes"], Some(input)).status.code(), Some(0));
+    assert_eq!(sent(&rx), vec![cmd(&[b"DEL", b"a"])]);
+}
+
+fn put_line(id: &str, v: &[f32], payload: Option<&str>) -> String {
+    let mut o = serde_json::json!({"op": "put", "id": id, "vector": v});
+    if let Some(p) = payload {
+        o["payload"] = serde_json::json!(p);
+    }
+    format!("{o}\n")
+}
+
+#[test]
+fn vector_batch_sends_one_vmset_and_keeps_each_items_outcome_in_order() {
+    let input = [put_line("1", &[1.0, 0.0], Some("p1")), put_line(MAX, &[1.0], None), put_line("3", &[0.0, 1.0], None)].concat();
+    let reply = "*3\r\n+OK\r\n-ERR vector dim mismatch: index 'idx' expects 2, got 1 (SKEG.VINDEX.INFO idx)\r\n+OK\r\n";
+    let (addr, rx) = peer(vec![r(reply)]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
+    let recs = records(&o);
+    assert_eq!(statuses(&recs), ["applied", "refused", "applied"]);
+    assert_eq!(recs[1]["id"].as_str(), Some(MAX));
+    assert_eq!(
+        sent(&rx),
+        vec![cmd(&[b"SKEG.VMSET", b"idx", b"1", &f32s(&[1.0, 0.0]), b"p1", MAX.as_bytes(), &f32s(&[1.0]), b"", b"3", &f32s(&[0.0, 1.0]), b""])]
+    );
+}
+
+#[test]
+fn vector_batch_groups_at_the_servers_item_cap_and_stays_in_step() {
+    let input: String = (0..4097).map(|i| put_line(&i.to_string(), &[1.0], None)).collect();
+    let ok = |n: usize| format!("*{n}\r\n{}", "+OK\r\n".repeat(n));
+    let (addr, rx) = peer(vec![r(&ok(4096)), r(&ok(1))]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let groups: Vec<usize> = sent(&rx).iter().map(|c| (c.len() - 2) / 3).collect();
+    assert_eq!(groups, [4096, 1]);
+    assert_eq!(summary(&records(&o))["applied"].as_u64(), Some(4097));
+}
+
+#[test]
+fn vector_batch_stops_after_a_group_with_an_unknown_item() {
+    let input: String = (0..4097).map(|i| put_line(&i.to_string(), &[1.0], None)).collect();
+    let mut reply = "*4096\r\n-ERR storage: I/O error writing the delta\r\n".to_owned();
+    reply += &"+OK\r\n".repeat(4095);
+    let (addr, rx) = peer(vec![r(&reply)]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(6));
+    let recs = records(&o);
+    let st = statuses(&recs);
+    assert_eq!((st[0].as_str(), st[1].as_str(), st[4096].as_str()), ("unknown", "applied", "not_sent"));
+    assert_eq!(summary(&recs)["resume_at"].as_u64(), Some(1), "resume at the first line whose outcome is not known applied");
+    assert_eq!(sent(&rx).len(), 1, "the next group was not sent");
+}
+
+#[test]
+fn a_whole_batch_refusal_refuses_every_line_and_a_wrong_length_is_unknown() {
+    let input = [put_line("1", &[1.0], None), put_line("2", &[1.0], None)].concat();
+    let (addr, _) = peer(vec![r("-ERR SKEG.VMSET: at most 4096 items\r\n")]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!((o.status.code(), statuses(&records(&o))), (Some(3), vec!["refused".to_owned(), "refused".to_owned()]));
+    let (addr, _) = peer(vec![r("*1\r\n+OK\r\n")]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!((o.status.code(), statuses(&records(&o))), (Some(6), vec!["unknown".to_owned(), "unknown".to_owned()]));
+}
+
+#[test]
+fn a_vector_batch_line_that_vmset_would_change_does_not_parse() {
+    for bad in [put_line("1", &[1.0], Some("")), "{\"op\":\"put\",\"id\":1,\"vector\":[1]}\n".to_owned(), "{\"op\":\"put\",\"id\":\"1\",\"vector\":[1e39]}\n".to_owned(), "{\"op\":\"delete\",\"id\":\"1\"}\n".to_owned()] {
+        let (addr, rx) = peer(vec![]);
+        let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(bad.as_bytes()));
+        assert_eq!(o.status.code(), Some(1), "{bad:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(sent(&rx).is_empty(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_group_refused_whole_does_not_stop_the_next() {
+    let input: String = (0..4097).map(|i| put_line(&i.to_string(), &[1.0], None)).collect();
+    let (addr, rx) = peer(vec![r("-ERR SKEG.VMSET: at most 4096 items\r\n"), r("*1\r\n+OK\r\n")]);
+    let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
+    assert_eq!(o.status.code(), Some(3));
+    let s = records(&o);
+    let s = summary(&s);
+    assert_eq!((s["refused"].as_u64(), s["applied"].as_u64()), (Some(4096), Some(1)), "{s}");
+    assert_eq!(sent(&rx).len(), 2);
+}

@@ -22,6 +22,7 @@ USAGE:
     skeg-cli kv append KEY (--value TEXT | --value-file FILE | --stdin) [--json] [connection flags]
     skeg-cli kv incr KEY [--by N] [--json] [connection flags]
     skeg-cli kv delete KEY... [--yes] [--json] [connection flags]
+    skeg-cli kv batch --from FILE|- [--yes] [connection flags]
 
 A value is bytes. `get` prints it escaped, \"\" when empty and (absent) when
 the key does not exist; --json gives it as base64; --raw writes the bytes alone
@@ -29,6 +30,14 @@ and exits 1 for an absent key. A value comes from exactly one of --value,
 --value-file or --stdin, at most 64 MiB. `incr` adds --by (a signed 64-bit
 number, 1 when not given). A delete of several keys asks for --yes or a
 terminal confirmation; it is not atomic.
+
+batch reads JSONL, one operation per line: {\"op\":\"set\"|\"append\",\"key\":K,
+\"value\":TEXT} (or \"value_base64\"), {\"op\":\"incr\",\"key\":K,\"by\":\"N\"},
+{\"op\":\"delete\",\"key\":K} (needs --yes). Each line is one command, never MSET.
+It writes one JSON record per line (applied, refused, unknown or not_sent),
+then a summary; it goes on after a refusal and stops after an unknown outcome
+or a line that does not parse. Exit 3 when some line was refused, 1 for a line
+that does not parse.
 
 Each write is sent once. Exit 0; 1 when the server refuses it (nothing
 written) or for an absent key with --raw; 5 when it refuses this login; 6 when
@@ -143,6 +152,9 @@ fn text_value(b: &[u8]) -> String {
 /// `kv ...`, from the arguments after `kv`.
 pub fn run(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
     let verb = args.first().map(String::as_str);
+    if verb == Some("batch") {
+        return crate::batch::run_kv(&args[1..], env);
+    }
     let command = format!("kv {}", verb.unwrap_or(""));
     let fail = |e: CliError| crate::dispatch::new_failure(args, &command, &e);
     let (f, rest) = match take_flags(&args[1.min(args.len())..]) {

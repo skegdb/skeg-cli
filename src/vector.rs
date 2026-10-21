@@ -23,6 +23,7 @@ USAGE:
     skeg-cli vector delete INDEX ID [--json] [connection flags]
     skeg-cli vector search INDEX --vector V [--k N] [--l N] [--with-payload]
                            [--filter EXPR] [--explain] [--json] [connection flags]
+    skeg-cli vector batch INDEX --from FILE|- [connection flags]
 
 ID is a whole number 0-18446744073709551615. V is a JSON array of numbers, or
 @FILE: one row of a .npy or .fbin file, or a .f32 file of raw little-endian
@@ -36,6 +37,12 @@ search sends k (default 10, at most 4096 by the server) and l (default 0: the
 index's own). Hits come in the server's order, each id with the score the
 server gave; --with-payload adds each hit's payload, null when it has none.
 --filter is the server's filter expression; --explain adds the server's text.
+
+batch reads JSONL put lines, {\"op\":\"put\",\"id\":\"ID\",\"vector\":[...],
+\"payload\":TEXT} (or \"payload_base64\"; no empty payload, which VMSET stores as
+none), and sends them as VMSET groups of at most 4096 items and 64 MiB. It
+writes one JSON record per line, then a summary; it goes on after a refused
+item and stops after a group with an item of unknown outcome. Not atomic.
 
 Exit 0; 1 when the server refuses (an absent index, a wrong dimension, a
 quota) or its answer cannot be read; 5 when it refuses this login; 6 when a
@@ -168,6 +175,9 @@ fn payload(f: &VectorFlags) -> Result<Option<Vec<u8>>, CliError> {
 /// `vector ...`, from the arguments after `vector`.
 pub fn run(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
     let verb = args.first().map(String::as_str);
+    if verb == Some("batch") {
+        return crate::batch::run_vector(&args[1..], env);
+    }
     let command = format!("vector {}", verb.unwrap_or(""));
     let fail = |e: CliError| crate::dispatch::new_failure(args, &command, &e);
     let (f, rest) = match take_flags(&args[1.min(args.len())..]) {
