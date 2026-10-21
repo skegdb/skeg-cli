@@ -413,14 +413,26 @@ fn run_doctor(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExi
 /// The session a client command runs over: its connection resolved, its
 /// credentials read before connecting.
 fn client_session(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(crate::profile::Effective, crate::session::Session), crate::error::CliError> {
+    let e = resolve_client(c, env)?;
+    let session = session_for(&e, c)?;
+    Ok((e, session))
+}
+
+/// The connection a client command resolves to: read once, so whatever is
+/// asked of the user and whatever is sent name the same target.
+fn resolve_client(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<crate::profile::Effective, crate::error::CliError> {
     let file = match c.client_config.clone().or_else(|| crate::profile::default_path(env)) {
         Some(path) => crate::profile::load(&path)?,
         None => crate::profile::Profiles { schema_version: 1, ..Default::default() },
     };
-    let e = crate::profile::resolve(&c.flags, env, &file)?;
-    let login = crate::session::credentials(&e, c.no_input, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
-    let session = crate::session::Session::open(&crate::session::Target::from_effective(&e)?, login.as_ref())?;
-    Ok((e, session))
+    crate::profile::resolve(&c.flags, env, &file)
+}
+
+/// A session to the target `e` already names: its credentials read before
+/// connecting.
+fn session_for(e: &crate::profile::Effective, c: &args::ClientArgs) -> Result<crate::session::Session, crate::error::CliError> {
+    let login = crate::session::credentials(e, c.no_input, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
+    crate::session::Session::open(&crate::session::Target::from_effective(e)?, login.as_ref())
 }
 
 /// `index list|describe NAME`.
@@ -564,15 +576,14 @@ fn run_index_write(args: &[String], command: &str, create: bool, c: &args::Clien
     if iw != &(args::IndexWrite { yes: iw.yes, ..args::IndexWrite::default() }) {
         return fail(usage("'index drop' takes no create flag".to_owned()));
     }
-    let file = match c.client_config.clone().or_else(|| crate::profile::default_path(env)) {
-        Some(path) => crate::profile::load(&path),
-        None => Ok(crate::profile::Profiles { schema_version: 1, ..Default::default() }),
-    };
-    let effective = match file.and_then(|f| crate::profile::resolve(&c.flags, env, &f)) {
+    let effective = match resolve_client(c, env) {
         Ok(e) => e,
         Err(e) => return fail(e),
     };
     if !iw.yes {
+        if c.no_input {
+            return fail(usage("'index drop' with --no-input needs --yes: no confirmation is asked".to_owned()));
+        }
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             return fail(usage("'index drop' needs --yes when no terminal can confirm it".to_owned()));
         }
@@ -588,8 +599,10 @@ fn run_index_write(args: &[String], command: &str, create: bool, c: &args::Clien
             Err(e) => return fail(e),
         }
     }
-    let (e, mut s) = match client_session(c, env) {
-        Ok(t) => t,
+    // The target asked about is the target sent to: resolved once, above.
+    let e = effective;
+    let mut s = match session_for(&e, c) {
+        Ok(s) => s,
         Err(e) => return fail(e),
     };
     if let Err(err) = crate::index::drop_index(&mut s, name) {
