@@ -55,6 +55,11 @@ pub fn check(s: &mut Session, index: &str) -> Result<Vec<Value>, CliError> {
     if t == "OK\n" || t == "OK" {
         return Ok(Vec::new());
     }
+    // Health is confirmed by the OK marker alone: an answer with no problem
+    // line in it is not a clean one.
+    if t.lines().all(str::is_empty) {
+        return Err(invalid("SKEG.CHECK", "neither OK nor a problem"));
+    }
     t.lines()
         .filter(|l| !l.is_empty())
         .map(|l| {
@@ -68,10 +73,46 @@ pub fn check(s: &mut Session, index: &str) -> Result<Vec<Value>, CliError> {
         .collect()
 }
 
+/// The error answers sure to come before a job changes anything: a refusal
+/// of authority, an absent index, serve mode, a job that cannot start, a
+/// placement permit or a maintenance budget not granted.
+const BEFORE_ANY_EFFECT: [&str; 9] = [
+    "ERR admin privileges required",
+    "NOAUTH",
+    "ERR vindex '",
+    "ERR storage error: server is in serve mode",
+    "ERR storage error: not enough live vectors to train a router",
+    "ERR tau must be",
+    "ERR wrong number of arguments",
+    "BACKPRESSURE another placement job is running",
+    "BACKPRESSURE maintenance memory budget is busy",
+];
+
+/// A job's error answer: a refusal only when it is sure to come before any
+/// effect; NOTDURABLE as it says; any other error does not show that nothing
+/// changed - unknown, to be checked by hand.
+fn job_error(e: &str) -> Ack {
+    if e.starts_with("NOTDURABLE") {
+        return Ack::NotDurable(e.to_owned());
+    }
+    if BEFORE_ANY_EFFECT.iter().any(|p| e.starts_with(p)) || e.contains("has no semantic router; reshard first") {
+        return Ack::Rejected(e.to_owned());
+    }
+    Ack::Uncertain(format!("{e}; the job may have changed the store before it stopped: check with 'maintenance status' or 'index describe'"))
+}
+
 fn ack_count(f: &Frame) -> Ack {
     match f {
         Frame::Integer(n) if *n >= 0 => Ack::Confirmed,
-        Frame::Error(e) => Ack::Rejected(e.clone()),
+        Frame::Error(e) => job_error(e),
+        _ => Ack::Unrelated,
+    }
+}
+
+fn ack_done(f: &Frame) -> Ack {
+    match f {
+        Frame::Simple(s) if s == "OK" => Ack::Confirmed,
+        Frame::Error(e) => job_error(e),
         _ => Ack::Unrelated,
     }
 }
@@ -100,7 +141,7 @@ pub fn run(s: &mut Session, job: Job, index: Option<&str>, tau: Option<&str>) ->
     }];
     args.extend(index.map(str::as_bytes));
     args.extend(tau.map(str::as_bytes));
-    let ack: &dyn Fn(&Frame) -> Ack = if job == Job::Consolidate { &crate::session::ack_ok } else { &ack_count };
+    let ack: &dyn Fn(&Frame) -> Ack = if job == Job::Consolidate { &ack_done } else { &ack_count };
     let (frame, _) = s.mutate(&args, ack).map_err(|e| match e.write_outcome {
         Some(WriteOutcome::Rejected) if crate::status::refused(&e.message) => CliError { code: ErrorCode::Denied, ..e },
         Some(WriteOutcome::Unknown) => CliError { message: format!("{}; the job's outcome is unknown and it may still be running: it was not sent again", e.message), ..e },

@@ -318,6 +318,9 @@ pub enum Ack {
     Rejected(String),
     /// Not an answer this command gives: the stream cannot be trusted.
     Unrelated,
+    /// An answer of the command that does not say whether it changed
+    /// anything: its outcome is unknown, the stream is still in step.
+    Uncertain(String),
 }
 
 /// A command answered `+OK` on success: SET and its kin.
@@ -573,6 +576,7 @@ impl Session {
                 let code = if refusal(&m) { ErrorCode::Denied } else { ErrorCode::Operational };
                 Err(fail(code, m, Some(WriteOutcome::Rejected)))
             }
+            Ack::Uncertain(m) => Err(fail(ErrorCode::WriteUnknown, m, Some(WriteOutcome::Unknown))),
             Ack::Unrelated => {
                 self.poison("an answer its command does not give");
                 Err(fail(ErrorCode::WriteUnknown, format!("the write was answered with a {} frame, not its command's answer", kind(&frame)), Some(WriteOutcome::Unknown)))
