@@ -4,7 +4,8 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use skeg_cli::resp::{self, Conn};
 use skeg_tenant::TenantId;
@@ -282,8 +283,18 @@ fn server_bin() -> PathBuf {
     PathBuf::from(std::env::var_os("SKEG_CLI_TEST_SERVER").expect("needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"))
 }
 
+#[path = "support/child.rs"]
+mod child;
+
+/// The deadline of a server's start, from its spawn to its address, and of
+/// its stop, from SIGTERM to its exit.
+const START: Duration = Duration::from_secs(120);
+const STOP: Duration = Duration::from_secs(120);
+
+/// A server, guarded from its spawn: however a test ends, its whole group
+/// is killed, reaped and confirmed gone.
 struct Live {
-    child: Option<std::process::Child>,
+    guard: child::Guard,
     addr: String,
 }
 
@@ -301,46 +312,121 @@ impl Live {
     }
 
     fn start_with(data: &Path, store: &Path, extra: &[&str]) -> Self {
+        Self::start_cmd(Self::server(data, store, extra), START).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// `command` started guarded and its address read within `limit`. An
+    /// error comes once its group is gone, and starts with `group <id>:`.
+    fn start_cmd(mut command: Command, limit: Duration) -> Result<Self, String> {
         use std::io::BufRead;
-        let mut child = Self::server(data, store, extra)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
-        let addr = lines
-            .by_ref()
-            .map_while(Result::ok)
-            .find_map(|l| l.split_once(" listening on ").map(|(_, r)| r.split_whitespace().next().unwrap().to_owned()))
-            .expect("no address");
-        std::thread::spawn(move || lines.for_each(drop));
-        Self { child: Some(child), addr }
+        use std::sync::mpsc::RecvTimeoutError;
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let deadline = Instant::now() + limit;
+        let mut guard = child::Guard::spawn(command);
+        let pid = guard.child().id();
+        let out = guard.child().stdout.take().expect("piped stdout");
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Keeps draining past the address line, so the pipe never fills.
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some((_, rest)) = line.split_once(" listening on ") {
+                    let _ = tx.send(rest.split_whitespace().next().unwrap_or_default().to_owned());
+                }
+            }
+        });
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(addr) => return Ok(Self { guard, addr }),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(20)),
+            }
+            if let Some(status) = guard.child().try_wait().expect("try_wait") {
+                return Err(format!("group {pid}: the server exited at startup ({status})"));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("group {pid}: no address within {limit:?}"));
+            }
+        }
     }
 
     fn login(&self, user: &str, pw: &str) -> Result<Conn, String> {
-        let mut c = Conn::open(&self.addr, std::time::Duration::from_secs(30)).unwrap();
+        let mut c = Conn::open(&self.addr, Duration::from_secs(30)).unwrap();
         match c.call(&["HELLO", "3", "AUTH", user, pw]).unwrap() {
             skeg_resp3::Frame::Map(_) => Ok(c),
             other => Err(format!("{other:?}")),
         }
     }
 
-    fn stop(mut self) {
-        let mut child = self.child.take().unwrap();
+    fn stop(self) {
+        self.stop_within(STOP).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// SIGTERM, then a clean exit within `limit`. The child stays in its
+    /// guard until reaped, and the group goes with the guard however this ends.
+    fn stop_within(mut self, limit: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + limit;
+        let pid = self.guard.child().id();
         // SAFETY: kill takes no pointers; the child is not reaped yet.
-        unsafe { libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGTERM) };
-        assert!(child.wait().unwrap().success());
+        unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGTERM) };
+        loop {
+            if let Some(status) = self.guard.child().try_wait().expect("try_wait") {
+                return if status.success() { Ok(()) } else { Err(format!("group {pid}: exited with {status} on stop")) };
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("group {pid}: still running {limit:?} after SIGTERM"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
-impl Drop for Live {
-    fn drop(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
+fn sh(script: &str) -> Command {
+    let mut c = Command::new("/bin/sh");
+    c.args(["-c", script]);
+    c
+}
+
+fn group_of(e: &str) -> u32 {
+    e.strip_prefix("group ").and_then(|r| r.split(':').next()).and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no group in {e:?}"))
+}
+
+/// Every way a server can misbehave ends within its deadline, its group gone:
+/// alive and silent, dead at startup, deaf to the stop, a descendant left
+/// holding its pipe.
+#[test]
+fn the_server_fixture_ends_every_child_within_its_deadline() {
+    let limit = Duration::from_secs(2);
+    let within = |t: Instant| assert!(t.elapsed() < limit + child::DRAIN, "{:?}", t.elapsed());
+    let addr = "echo 'skeg 0.8.0 listening on 127.0.0.1:9 (resp3)'";
+
+    let t = Instant::now();
+    let e = Live::start_cmd(sh("exec sleep 600"), limit).err().expect("a silent server started");
+    assert!(e.contains("no address"), "{e}");
+    within(t);
+    assert!(!child::group_alive(group_of(&e)), "{e}");
+
+    let e = Live::start_cmd(sh("exit 3"), limit).err().expect("a dead server started");
+    assert!(e.contains("exited at startup"), "{e}");
+    assert!(!child::group_alive(group_of(&e)), "{e}");
+
+    let t = Instant::now();
+    let deaf = Live::start_cmd(sh(&format!("trap '' TERM; {addr}; exec sleep 600")), limit).unwrap();
+    let e = deaf.stop_within(limit).unwrap_err();
+    assert!(e.contains("still running"), "{e}");
+    within(t);
+    assert!(!child::group_alive(group_of(&e)), "{e}");
+
+    let mut holder = Live::start_cmd(sh(&format!("trap 'exit 0' TERM; {addr}; sleep 600 & wait")), limit).unwrap();
+    let pid = holder.guard.child().id();
+    holder.stop_within(limit).unwrap();
+    assert!(!child::group_alive(pid), "the descendant holding the pipe outlived the stop");
+
+    let t = Instant::now();
+    let held = std::panic::catch_unwind(|| child::run_within(sh("sleep 600 & exit 0"), limit)).expect_err("a held pipe was collected");
+    let e = held.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(e.contains("still open"), "{e}");
+    within(t);
+    assert!(!child::group_alive(group_of(&e)), "{e}");
 }
 
 fn list(c: &mut Conn) -> String {
@@ -420,23 +506,8 @@ fn a_held_cli_lease_refuses_a_server_start() {
     // SAFETY: flock takes no pointers.
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
     for extra in [&[][..], &["--mode", "serve"][..]] {
-        let mut child = Live::server(&data, &f.store(), extra)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let status = loop {
-            if let Some(s) = child.try_wait().unwrap() {
-                break s;
-            }
-            assert!(std::time::Instant::now() < deadline, "{extra:?}: the server started under a held lease");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
-        let mut stderr = String::new();
-        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
-        assert!(!status.success(), "{extra:?}");
+        let (code, _, stderr, _) = child::run_within(Live::server(&data, &f.store(), extra), START);
+        assert_ne!(code, 0, "{extra:?}: the server started under a held lease");
         assert!(stderr.contains("is held by another user of these credentials"), "{extra:?}: {stderr}");
     }
     assert_eq!(f.bytes(), before);
