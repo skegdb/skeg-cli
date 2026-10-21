@@ -1,0 +1,102 @@
+//! What the CLI writes. Stdout carries results only, stderr diagnoses. A
+//! reader that went away ends the writing, not the process: no panic, and
+//! the command's own outcome stands. New commands render through the JSON v1
+//! envelope below; the legacy commands keep their own output.
+
+use std::io::{self, Write};
+
+/// Write `text` to stdout. A closed reader is not an error of the command:
+/// the rest of its output is dropped and its outcome stands.
+///
+/// # Errors
+///
+/// Any other write error.
+pub fn out(text: &str) -> io::Result<()> {
+    ignore_closed_reader(io::stdout().lock().write_all(text.as_bytes()).and_then(|()| io::stdout().flush()))
+}
+
+/// Write `text` to stderr, best effort: a diagnosis that cannot be written
+/// changes nothing.
+pub fn err(text: &str) {
+    let _ = io::stderr().lock().write_all(text.as_bytes());
+}
+
+fn ignore_closed_reader(r: io::Result<()>) -> io::Result<()> {
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
+    }
+}
+
+/// The JSON v1 envelope of a new command's result. `target` is the
+/// redacted address it ran against; fields not available are absent from
+/// `data`, never zeros.
+#[must_use]
+pub fn envelope(command: &str, target: Option<&str>, outcome: &str, data: serde_json::Value, warnings: &[String]) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "command": command,
+        "target": target,
+        "outcome": outcome,
+        "data": data,
+        "warnings": warnings,
+    })
+}
+
+/// An id in the JSON v1 schema: a canonical decimal string, so a reader
+/// whose numbers are doubles keeps the whole u64 range.
+#[must_use]
+pub fn id(n: u64) -> serde_json::Value {
+    serde_json::Value::String(n.to_string())
+}
+
+/// Bytes in the JSON v1 schema: standard base64, with its encoding named.
+#[must_use]
+pub fn bytes(b: &[u8]) -> serde_json::Value {
+    serde_json::json!({ "encoding": "base64", "data": base64(b) })
+}
+
+fn base64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            s.push(if i <= c.len() { char::from(T[(n >> shift) as usize & 63]) } else { '=' });
+        }
+    }
+    s
+}
+
+/// `s` as a table cell: every control character, ESC and newline among
+/// them, written as a visible escape, so data cannot drive the terminal.
+#[must_use]
+pub fn cell(s: &str) -> String {
+    s.chars().flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_bytes_and_cells_lose_nothing_and_drive_no_terminal() {
+        assert_eq!(id(u64::MAX), serde_json::json!("18446744073709551615"));
+        assert_eq!(bytes(&[0x00, 0xff]), serde_json::json!({"encoding": "base64", "data": "AP8="}));
+        for (raw, b64) in [(&b""[..], ""), (b"f", "Zg=="), (b"fo", "Zm8="), (b"foo", "Zm9v"), (b"foob", "Zm9vYg==")] {
+            assert_eq!(base64(raw), b64, "{raw:?}");
+        }
+        let hostile = "a\u{1b}]0;owned\u{7}b\nc\u{9b}d";
+        let shown = cell(hostile);
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
+        assert_eq!(shown, "a\\u{1b}]0;owned\\u{7}b\\nc\\u{9b}d");
+    }
+
+    #[test]
+    fn the_envelope_holds_only_its_fields() {
+        let e = envelope("status", Some("127.0.0.1:6379"), "ok", serde_json::json!({"id": id(7)}), &[]);
+        let keys: Vec<&str> = e.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["command", "data", "outcome", "schema_version", "target", "warnings"]);
+        assert_eq!(e["data"]["id"], serde_json::json!("7"));
+    }
+}
