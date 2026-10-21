@@ -163,3 +163,133 @@ fn a_name_is_added_once() {
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert_eq!(std::fs::read(f.file()).unwrap(), before);
 }
+
+fn profile_file(fx: &Fx, text: &str) {
+    std::fs::write(fx.file(), text).unwrap();
+    std::fs::set_permissions(fx.file(), std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+const ONE: &str = r#"{"schema_version":1,"default":"a","profiles":{"a":{"addr":"10.0.0.5:1","protocol":"resp3","timeout_ms":7000,"connect_timeout_ms":3000}}}"#;
+
+/// A source that loses is never interpreted: a bad environment timeout under
+/// a valid flag leaves the flag's value; without the flag it is refused.
+#[test]
+fn a_shadowed_bad_timeout_does_not_refuse_the_winning_flag() {
+    let f = Fx::new();
+    profile_file(&f, ONE);
+    for (flag, var, field) in [("--timeout", "SKEG_CLIENT__TIMEOUT_MS", "timeout_ms"), ("--connect-timeout", "SKEG_CLIENT__CONNECT_TIMEOUT_MS", "connect_timeout_ms")] {
+        for bad in ["bad", "0", "99999999999999999999999"] {
+            let d = &f.json(&["show", "--json", flag, "9000"], &[(var, bad)])["data"];
+            assert_eq!((d[field]["value"].as_u64(), d[field]["source"].as_str()), (Some(9000), Some("flag")), "{var}={bad}");
+            let o = f.run_env(&["show"], &[(var, bad)]);
+            assert_eq!(o.status.code(), Some(2), "{var}={bad} with no flag: {}", err(&o));
+        }
+    }
+}
+
+/// A password file's path keeps its bytes from the environment; a text field
+/// that is not UTF-8 is refused only where it is the one used.
+#[test]
+fn environment_paths_keep_their_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::OsStr::from_bytes(b"/tmp/skeg-\xff\xfe/pw").to_owned();
+    let bad_addr = std::ffi::OsStr::from_bytes(b"10.0.0.\xff:1").to_owned();
+    let env = move |k: &str| match k {
+        "SKEG_CLIENT__PASSWORD_FILE" => Some(path.clone()),
+        "SKEG_CLIENT__ADDR" => Some(bad_addr.clone()),
+        _ => None,
+    };
+    let file = skeg_cli::profile::Profiles { schema_version: 1, ..Default::default() };
+    let mut flags = skeg_cli::profile::Flags { addr: Some("10.0.0.9:1".into()), ..Default::default() };
+    let e = skeg_cli::profile::resolve(&flags, &env, &file).unwrap();
+    assert_eq!(e.password_file.value.as_deref().map(|p| p.as_os_str().as_bytes()), Some(&b"/tmp/skeg-\xff\xfe/pw"[..]));
+    assert_eq!(e.addr.value.as_deref(), Some("10.0.0.9:1"));
+    flags.addr = None;
+    let refused = skeg_cli::profile::resolve(&flags, &env, &file).unwrap_err();
+    assert!(refused.message.contains("SKEG_CLIENT__ADDR"), "{}", refused.message);
+}
+
+/// Who may have written the file decides where credentials go: only the
+/// process's own user, no extended ACL; checked on the descriptor read.
+#[test]
+fn a_profiles_file_writable_through_an_acl_is_refused() {
+    let f = Fx::new();
+    profile_file(&f, ONE);
+    assert_eq!(f.run(&["list"]).status.code(), Some(0), "the same file without an ACL");
+    let grant = if cfg!(target_os = "macos") {
+        Command::new("/bin/chmod").args(["+a", "everyone allow write"]).arg(f.file()).status()
+    } else {
+        Command::new("setfacl").args(["-m", "u:nobody:w"]).arg(f.file()).status()
+    };
+    assert!(grant.is_ok_and(|s| s.success()), "could not set the test's ACL");
+    let before = std::fs::read(f.file()).unwrap();
+    let o = f.run(&["list"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(err(&o).contains("ACL"), "{}", err(&o));
+    assert_eq!(std::fs::read(f.file()).unwrap(), before);
+}
+
+#[test]
+fn the_owner_policy_takes_only_the_process_user() {
+    use skeg_cli::profile::trust::{Owner, Process, profile_file_policy};
+    let me = Process { euid: 501 };
+    assert!(profile_file_policy(Owner { mode: 0o100600, uid: 501 }, &me).is_ok());
+    assert!(profile_file_policy(Owner { mode: 0o100644, uid: 501 }, &me).is_ok());
+    assert!(profile_file_policy(Owner { mode: 0o100600, uid: 502 }, &me).unwrap_err().contains("uid 502"));
+    assert!(profile_file_policy(Owner { mode: 0o100620, uid: 501 }, &me).is_err());
+    assert!(profile_file_policy(Owner { mode: 0o100602, uid: 501 }, &me).is_err());
+    let root = Process { euid: 0 };
+    assert!(profile_file_policy(Owner { mode: 0o100600, uid: 501 }, &root).unwrap_err().contains("uid 501"));
+    assert!(skeg_cli::profile::trust::acl_verdict(Err(std::io::Error::other("cannot read"))).is_err(), "an ACL that cannot be read is taken for none");
+}
+
+/// A FIFO in the file's place does not hang the loader, and what is read is
+/// bounded: a document past 1 MiB, or more than 256 profiles, is refused.
+#[test]
+fn a_fifo_or_an_oversized_file_is_refused_at_once() {
+    let f = Fx::new();
+    assert!(Command::new("mkfifo").arg(f.file()).status().unwrap().success());
+    let t = std::time::Instant::now();
+    let o = f.run(&["list"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "the loader waited on a FIFO");
+    std::fs::remove_file(f.file()).unwrap();
+    profile_file(&f, &format!("{}{}", ONE, " ".repeat(1 << 20)));
+    let o = f.run(&["list"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(err(&o).contains("1048576"), "{}", err(&o));
+    let many: Vec<String> = (0..257).map(|i| format!(r#""p{i}":{{"addr":"10.0.0.5:1","protocol":"resp3"}}"#)).collect();
+    profile_file(&f, &format!(r#"{{"schema_version":1,"default":null,"profiles":{{{}}}}}"#, many.join(",")));
+    let o = f.run(&["list"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(err(&o).contains("256"), "{}", err(&o));
+}
+
+/// With --json a failure is a JSON v1 error on stderr, stdout empty, the
+/// exit code its own.
+#[test]
+fn json_failures_are_structured() {
+    let f = Fx::new();
+    let cases: Vec<(&str, Vec<&str>, i32, &str)> = vec![
+        ("no such profile", vec!["show", "--json", "--profile", "ghost"], 2, "usage"),
+        ("usage", vec!["show", "--json", "--frob"], 2, "usage"),
+        ("malformed", vec!["list", "--json"], 2, "usage"),
+        ("unreadable", vec!["list", "--json"], 1, "operational"),
+    ];
+    for (why, args, code, kind) in cases {
+        match why {
+            "malformed" => profile_file(&f, "{"),
+            "unreadable" => {
+                profile_file(&f, ONE);
+                std::fs::set_permissions(f.file(), std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            _ => {}
+        }
+        let o = f.run(&args);
+        assert_eq!(o.status.code(), Some(code), "{why}: {}", err(&o));
+        assert!(o.stdout.is_empty(), "{why}: stdout {}", String::from_utf8_lossy(&o.stdout));
+        let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap_or_else(|x| panic!("{why}: stderr is not JSON ({x}): {}", err(&o)));
+        assert_eq!((e["schema_version"].as_u64(), e["outcome"].as_str(), e["error"]["code"].as_str()), (Some(1), Some("error"), Some(kind)), "{why}: {e}");
+        assert!(e["error"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{why}: {e}");
+    }
+}
