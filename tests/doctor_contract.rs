@@ -178,3 +178,27 @@ fn local_checks_run_only_when_asked() {
     let r = report(&doctor(dir.path(), &["--addr", &addr, "--json", "--local"]));
     assert!(["ok", "problem"].contains(&section(&r, "local").0), "{r}");
 }
+
+/// A user whose password cannot be used is a problem of the client, and the
+/// connection is not checked: no anonymous login in its place, even on a
+/// server that would let one in.
+#[test]
+fn an_unusable_password_never_becomes_an_anonymous_login() {
+    for (what, content, mode, reason) in [
+        ("empty", &b""[..], 0o600, "password_empty"),
+        ("too large", &[b'x'; 70 * 1024][..], 0o600, "password_too_large"),
+        ("not private", b"pw", 0o644, "password_file_not_private"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, sent) = server(HELLO, FIGURES);
+        let pw = dir.path().join("pw");
+        std::fs::write(&pw, content).unwrap();
+        std::fs::set_permissions(&pw, std::fs::Permissions::from_mode(mode)).unwrap();
+        let o = doctor(dir.path(), &["--addr", &addr, "--user", "ops", "--password-file", pw.to_str().unwrap(), "--json"]);
+        assert_eq!(o.status.code(), Some(3), "{what}: {}", String::from_utf8_lossy(&o.stderr));
+        let r = report(&o);
+        assert_eq!(section(&r, "client"), ("problem", reason), "{what}: {r}");
+        assert_eq!(section(&r, "connection"), ("unavailable", "credentials_unusable"), "{what}: {r}");
+        assert!(sent.lock().unwrap().is_empty(), "{what}: the server was reached without the login: {:?}", sent.lock().unwrap());
+    }
+}
