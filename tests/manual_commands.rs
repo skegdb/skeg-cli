@@ -283,3 +283,216 @@ fn an_unknown_kv_command_is_usage() {
     assert_eq!(cli(&addr, &["kv", "frob", "k"], None).status.code(), Some(2));
     assert!(sent(&rx).is_empty());
 }
+
+// ── vector ───────────────────────────────────────────────────────────
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+const MAX: &str = "18446744073709551615";
+
+#[test]
+fn vector_get_reads_floats_or_absent_and_keeps_the_whole_u64_id() {
+    let (addr, rx) = peer(vec![Then::Reply(bulk(&f32s(&[1.0, -0.5, 0.0, 3.25])))]);
+    let j = json(&cli(&addr, &["vector", "get", "idx", MAX, "--json"], None));
+    assert_eq!((j["data"]["id"].as_str(), j["data"]["found"].as_bool(), j["data"]["dim"].as_u64()), (Some(MAX), Some(true), Some(4)), "{j}");
+    assert_eq!(j["data"]["vector"], serde_json::json!([1.0, -0.5, 0.0, 3.25]));
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VGET", b"idx", MAX.as_bytes()])]);
+
+    let (addr, _) = peer(vec![r("_\r\n")]);
+    let j = json(&cli(&addr, &["vector", "get", "idx", "9", "--json"], None));
+    assert_eq!((j["data"]["found"].as_bool(), &j["data"]["vector"]), (Some(false), &serde_json::Value::Null), "{j}");
+}
+
+#[test]
+fn vector_get_of_bytes_that_are_not_floats_is_an_unreadable_answer() {
+    let (addr, _) = peer(vec![Then::Reply(bulk(b"1234567"))]);
+    let o = cli(&addr, &["vector", "get", "idx", "1", "--json"], None);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err_json(&o)["error"]["message"].as_str().unwrap().contains("cannot be read"), "{}", String::from_utf8_lossy(&o.stderr));
+    let (addr, _) = peer(vec![r("-ERR vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n")]);
+    let o = cli(&addr, &["vector", "get", "idx", "1"], None);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not found"));
+}
+
+#[test]
+fn an_id_that_is_not_a_u64_is_refused_before_sending() {
+    for id in ["18446744073709551616", "-1", "1.0", "1e3", "", " 1", "+1"] {
+        let (addr, rx) = peer(vec![]);
+        let o = cli(&addr, &["vector", "get", "idx", id], None);
+        assert_eq!(o.status.code(), Some(2), "id {id:?}");
+        assert!(sent(&rx).is_empty(), "id {id:?} was sent");
+    }
+}
+
+#[test]
+fn vector_put_sends_the_floats_and_the_payload_as_given() {
+    let (addr, rx) = peer(vec![r("+OK\r\n")]);
+    let o = cli(&addr, &["vector", "put", "idx", MAX, "--vector", "[1, 0.5, -2, 0]", "--json"], None);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(json(&o)["data"]["id"].as_str(), Some(MAX));
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VSET", b"idx", MAX.as_bytes(), &f32s(&[1.0, 0.5, -2.0, 0.0])])]);
+
+    let (addr, rx) = peer(vec![r("+OK\r\n")]);
+    assert_eq!(cli(&addr, &["vector", "put", "idx", "1", "--vector", "[1]", "--payload", ""], None).status.code(), Some(0));
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VSET", b"idx", b"1", &f32s(&[1.0]), b"PAYLOAD", b""])], "VSET keeps an empty payload");
+}
+
+#[test]
+fn vector_put_reads_a_row_from_a_file_and_refuses_what_is_not_one_finite_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("q.f32");
+    std::fs::write(&raw, f32s(&[0.25, 4.0])).unwrap();
+    let (addr, rx) = peer(vec![r("+OK\r\n")]);
+    let at = format!("@{}", raw.display());
+    assert_eq!(cli(&addr, &["vector", "put", "idx", "2", "--vector", &at], None).status.code(), Some(0));
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VSET", b"idx", b"2", &f32s(&[0.25, 4.0])])]);
+
+    let odd = dir.path().join("odd.f32");
+    std::fs::write(&odd, b"1234567").unwrap();
+    let odd = format!("@{}", odd.display());
+    for v in ["[1, NaN]", "[1, 1e39]", "[]", "[\"1\"]", "1,2", odd.as_str(), "@/nonexistent/q.f32"] {
+        let (addr, rx) = peer(vec![]);
+        let o = cli(&addr, &["vector", "put", "idx", "1", "--vector", v], None);
+        assert_eq!(o.status.code(), Some(2), "--vector {v:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(sent(&rx).is_empty(), "--vector {v:?} was sent");
+    }
+}
+
+#[test]
+fn vector_put_refusals_are_rejected_and_a_lost_answer_unknown() {
+    for refusal in ["-ERR vector dim mismatch: index 'idx' expects 8, got 4 (SKEG.VINDEX.INFO idx)\r\n", "-ERR vector has 4 dims, index has 8\r\n", "-ERR tenant vector quota exceeded for tenant 0x00000000000000000000000000000001\r\n"] {
+        let (addr, _) = peer(vec![r(refusal)]);
+        let o = cli(&addr, &["vector", "put", "idx", "1", "--vector", "[1,2,3,4]", "--json"], None);
+        assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(1), Some("rejected")), "{refusal}");
+    }
+    let (addr, rx) = peer(vec![Then::Hang]);
+    let o = cli(&addr, &["vector", "put", "idx", "1", "--vector", "[1]", "--json"], None);
+    assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(6), Some("unknown")));
+    assert_eq!(sent(&rx).len(), 1);
+}
+
+#[test]
+fn vector_delete_reports_whether_the_id_was_there() {
+    let (addr, rx) = peer(vec![r(":1\r\n")]);
+    let j = json(&cli(&addr, &["vector", "delete", "idx", MAX, "--json"], None));
+    assert_eq!((j["data"]["id"].as_str(), j["data"]["was_present"].as_bool()), (Some(MAX), Some(true)), "{j}");
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VDEL", b"idx", MAX.as_bytes()])]);
+    let (addr, _) = peer(vec![r(":0\r\n")]);
+    let o = cli(&addr, &["vector", "delete", "idx", "1", "--json"], None);
+    assert_eq!((o.status.code(), json(&o)["data"]["was_present"].as_bool()), (Some(0), Some(false)), "0 is not an error");
+    let (addr, _) = peer(vec![r(":2\r\n")]);
+    assert_eq!(cli(&addr, &["vector", "delete", "idx", "1"], None).status.code(), Some(6), "2 is no answer of VDEL");
+}
+
+#[test]
+fn search_keeps_the_servers_order_scores_and_payloads() {
+    // Deliberately not sorted: the server's order is the result's.
+    let reply = format!("*6\r\n$1\r\n7\r\n,0.25\r\n$20\r\n{MAX}\r\n,0.75\r\n$1\r\n3\r\n,0.5\r\n");
+    let (addr, rx) = peer(vec![r(&reply)]);
+    let j = json(&cli(&addr, &["vector", "search", "idx", "--vector", "[1,0]", "--k", "3", "--json"], None));
+    let hits = j["data"]["hits"].as_array().unwrap_or_else(|| panic!("{j}"));
+    let got: Vec<(&str, f64)> = hits.iter().map(|h| (h["id"].as_str().unwrap(), h["score"].as_f64().unwrap())).collect();
+    assert_eq!(got, vec![("7", 0.25), (MAX, 0.75), ("3", 0.5)]);
+    assert!(hits[0].get("payload").is_none(), "no payload asked for");
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VSEARCH", b"idx", b"3", b"0", &f32s(&[1.0, 0.0])])]);
+}
+
+#[test]
+fn search_with_payload_filter_and_l_sends_each_and_keeps_null_apart_from_empty() {
+    let reply = "*6\r\n$1\r\n1\r\n,1\r\n$2\r\np1\r\n$1\r\n2\r\n,0.5\r\n_\r\n";
+    let (addr, rx) = peer(vec![r(reply)]);
+    let j = json(&cli(&addr, &["vector", "search", "idx", "--vector", "[1]", "--k", "2", "--l", "64", "--with-payload", "--filter", "tenant=acme", "--json"], None));
+    let hits = j["data"]["hits"].as_array().unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(hits[0]["payload"]["data"].as_str(), Some("cDE="));
+    assert_eq!(hits[1]["payload"], serde_json::Value::Null);
+    assert_eq!(sent(&rx), vec![cmd(&[b"SKEG.VSEARCH", b"idx", b"2", b"64", &f32s(&[1.0]), b"WITHPAYLOAD", b"FILTER", b"tenant=acme"])]);
+}
+
+#[test]
+fn search_explain_keeps_the_servers_text() {
+    let reply = "*2\r\n*2\r\n$1\r\n1\r\n,1\r\n$15\r\nvisited=3 l=32\n\r\n";
+    let (addr, rx) = peer(vec![r(reply)]);
+    let j = json(&cli(&addr, &["vector", "search", "idx", "--vector", "[1]", "--explain", "--json"], None));
+    assert_eq!((j["data"]["hits"][0]["id"].as_str(), j["data"]["explain"].as_str()), (Some("1"), Some("visited=3 l=32\n")), "{j}");
+    assert_eq!(sent(&rx)[0].last().unwrap(), b"EXPLAIN");
+}
+
+#[test]
+fn a_search_answer_that_cannot_be_read_is_an_error_never_a_rounded_id() {
+    for reply in ["*2\r\n$20\r\n18446744073709551616\r\n,1\r\n", "*2\r\n$2\r\n-1\r\n,1\r\n", "*3\r\n$1\r\n1\r\n,1\r\n$1\r\n2\r\n", "*2\r\n$1\r\n1\r\n$3\r\none\r\n"] {
+        let (addr, _) = peer(vec![r(reply)]);
+        let o = cli(&addr, &["vector", "search", "idx", "--vector", "[1]", "--json"], None);
+        assert_eq!(o.status.code(), Some(1), "{reply:?}");
+        assert!(o.stdout.is_empty());
+    }
+}
+
+#[test]
+fn search_needs_one_vector_and_takes_only_exposed_flags() {
+    for bad in [vec!["vector", "search", "idx"], vec!["vector", "search", "idx", "--vector", "[1]", "--k", "x"], vec!["vector", "search", "idx", "--vector", "[1]", "--metric", "l2"], vec!["vector", "frob", "idx"]] {
+        let (addr, rx) = peer(vec![]);
+        assert_eq!(cli(&addr, &bad, None).status.code(), Some(2), "{bad:?}");
+        assert!(sent(&rx).is_empty());
+    }
+}
+
+/// 2^53 + 1: the first u64 a double cannot hold.
+const PAST_DOUBLE: &str = "9007199254740993";
+
+#[test]
+fn an_id_past_a_doubles_precision_goes_out_and_comes_back_exact() {
+    let (addr, rx) = peer(vec![r("+OK\r\n")]);
+    let j = json(&cli(&addr, &["vector", "put", "idx", PAST_DOUBLE, "--vector", "[1]", "--json"], None));
+    assert_eq!(j["data"]["id"].as_str(), Some(PAST_DOUBLE), "{j}");
+    assert_eq!(sent(&rx)[0][2], PAST_DOUBLE.as_bytes());
+    let (addr, rx) = peer(vec![r(":1\r\n")]);
+    cli(&addr, &["vector", "delete", "idx", PAST_DOUBLE], None);
+    assert_eq!(sent(&rx)[0][2], PAST_DOUBLE.as_bytes());
+    let reply = format!("*2\r\n$16\r\n{PAST_DOUBLE}\r\n,1\r\n");
+    let (addr, _) = peer(vec![r(&reply)]);
+    let j = json(&cli(&addr, &["vector", "search", "idx", "--vector", "[1]", "--json"], None));
+    assert_eq!(j["data"]["hits"][0]["id"].as_str(), Some(PAST_DOUBLE), "{j}");
+}
+
+#[test]
+fn a_search_id_with_a_sign_or_a_space_is_not_read_as_a_number() {
+    for id in ["+1", " 1", "1 "] {
+        let reply = format!("*2\r\n${}\r\n{id}\r\n,1\r\n", id.len());
+        let (addr, _) = peer(vec![r(&reply)]);
+        assert_eq!(cli(&addr, &["vector", "search", "idx", "--vector", "[1]"], None).status.code(), Some(1), "id {id:?}");
+    }
+}
+
+fn npy(rows: usize, dim: usize) -> Vec<u8> {
+    let dict = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': ({rows}, {dim}), }}");
+    let mut header = dict.into_bytes();
+    while (10 + header.len() + 1) % 64 != 0 {
+        header.push(b' ');
+    }
+    header.push(b'\n');
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&u16::try_from(header.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&header);
+    #[allow(clippy::cast_precision_loss)]
+    out.extend(f32s(&(0..rows * dim).map(|i| i as f32).collect::<Vec<_>>()));
+    out
+}
+
+#[test]
+fn a_npy_vector_must_be_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one.npy");
+    std::fs::write(&one, npy(1, 3)).unwrap();
+    let (addr, rx) = peer(vec![r("+OK\r\n")]);
+    assert_eq!(cli(&addr, &["vector", "put", "idx", "1", "--vector", &format!("@{}", one.display())], None).status.code(), Some(0));
+    assert_eq!(sent(&rx)[0][3], f32s(&[0.0, 1.0, 2.0]));
+    let two = dir.path().join("two.npy");
+    std::fs::write(&two, npy(2, 3)).unwrap();
+    let (addr, rx) = peer(vec![]);
+    let o = cli(&addr, &["vector", "put", "idx", "1", "--vector", &format!("@{}", two.display())], None);
+    assert_eq!(o.status.code(), Some(2), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(sent(&rx).is_empty());
+}

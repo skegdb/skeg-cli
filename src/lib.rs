@@ -31,6 +31,7 @@ pub mod session;
 pub mod stats;
 pub mod status;
 pub mod tenants;
+pub mod vector;
 
 // Kani harnesses; empty outside `cargo kani`.
 mod proofs;

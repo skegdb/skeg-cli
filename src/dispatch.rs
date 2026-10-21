@@ -80,6 +80,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
         return crate::kv::run(&a[1..], &|k| std::env::var_os(k));
     }
     if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("vector")
+    {
+        return crate::vector::run(&a[1..], &|k| std::env::var_os(k));
+    }
+    if let Ok(a) = &args
         && a.first().map(String::as_str) == Some("quota")
     {
         return run_quota(&a[1..], &|k| std::env::var_os(k));
