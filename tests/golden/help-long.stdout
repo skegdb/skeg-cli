@@ -15,6 +15,7 @@ COMMANDS:
     index      List, describe, create and drop the indexes this login can see.
     quota      Show and set a tenant's limits (the server's admin).
     tenant     Erase a tenant's data, or delete the tenant (the server's admin).
+    maintenance  An index's health and checks; consolidate, reshard, overlap, reclaim.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.

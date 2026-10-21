@@ -28,6 +28,7 @@ COMMANDS:
     index      List, describe, create and drop the indexes this login can see.
     quota      Show and set a tenant's limits (the server's admin).
     tenant     Erase a tenant's data, or delete the tenant (the server's admin).
+    maintenance  An index's health and checks; consolidate, reshard, overlap, reclaim.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -951,4 +952,28 @@ on eight shards counts eight), keys_erased the keys the sweep removed.
 Exit 0; 3 when it stopped part way (run it again); 5 when the server refuses
 this login; 6 when its answer was lost or unreadable (not sent again); 1 for a
 refusal before anything was applied; 2 for a usage error.
+";
+
+pub const MAINTENANCE_USAGE: &str = "skeg-cli maintenance - an index's health, and the maintenance jobs
+
+USAGE:
+    skeg-cli maintenance status INDEX [--check] [--json] [connection flags]
+    skeg-cli maintenance run consolidate INDEX [--json] [connection flags]
+    skeg-cli maintenance run reshard INDEX [--json] [connection flags]
+    skeg-cli maintenance run overlap INDEX [--tau T] [--json] [connection flags]
+    skeg-cli maintenance run reclaim [--yes] [--json] [connection flags]
+
+status reads HEALTH (and with --check, CHECK): only state OK is health;
+DEGRADED, CRITICAL, PARTIAL and UNASSESSED exit 3 with their state, and so do
+CHECK's problems. The jobs run on the server and are waited for: consolidate,
+reshard and overlap work on the login's own index (reshard and overlap take the
+store's one placement slot, and cost accordingly); reclaim works on the whole
+store, needs the server's admin, and asks first (or needs --yes). A job whose
+answer is lost or not its own has an unknown outcome (exit 6): it may still be
+running, it is not sent again, and nothing promises it was cancelled. A busy
+server (BACKPRESSURE) is not retried.
+
+Exit 0; 3 for a state other than OK or problems found; 5 when the server
+refuses this login; 6 for an unknown outcome; 1 for an absent index, a refusal
+or an unreadable answer; 2 for a usage error.
 ";

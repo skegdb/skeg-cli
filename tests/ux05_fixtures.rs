@@ -417,3 +417,49 @@ fn tenant_commands_against_the_named_binary() {
     assert_eq!(j["data"]["logins_removed"].as_u64(), Some(0), "{j}");
     stop(g);
 }
+
+/// maintenance from the binary against the named server: status and check
+/// of a fresh index, its jobs, and reclaim as the admin.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn maintenance_commands_against_the_named_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, store) = (dir.path().join("data"), dir.path().join("auth.kdb"));
+    let (root, alice) = (password(dir.path(), "root"), password(dir.path(), "alice"));
+    let s = store.to_str().unwrap();
+    for args in [
+        vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", root.to_str().unwrap()],
+        vec!["auth", "user", "create", "--store", s, "--user", "alice", "--tenant", "acme", "--password-file", alice.to_str().unwrap()],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(&args).args(CHEAP).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (g, addr) = start(&data, &["--tenant-auth", s, "--tenant-strict", "--admin-tenant", "ops"]);
+    let mut a = conn(&addr, Some(("alice", &alice)));
+    assert!(matches!(a.call(&["SKEG.VINDEX.CREATE", "pos", "8", "KIND", "tq2", "BACKEND", "disk", "PERSISTENCE", "durable"]).unwrap(), Frame::Simple(_)));
+    let mut vmset: Vec<Vec<u8>> = vec![b"SKEG.VMSET".to_vec(), b"pos".to_vec()];
+    for id in 0u32..64 {
+        let v: Vec<u8> = (0..8u32).flat_map(|j| (((id * 7 + j * 3) % 11) as f32 + if j == id % 8 { 10.0 } else { 0.0 }).to_le_bytes()).collect();
+        vmset.extend([id.to_string().into_bytes(), v, Vec::new()]);
+    }
+    a.call(&vmset).unwrap();
+    drop(a);
+    let run = |user: &str, pw: &Path, args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
+        c.arg("maintenance").args(args).args(["--addr", &addr, "--user", user, "--password-file", pw.to_str().unwrap(), "--client-config", "/nonexistent/skeg-ux05/client.json", "--json"]);
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let o = run("alice", &alice, &["status", "pos", "--check"]);
+    assert!(matches!(o.status.code(), Some(0 | 3)), "status: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(j["data"]["state"].as_str().is_some() && j["data"]["problems"].is_array(), "{j}");
+    assert_eq!(run("alice", &alice, &["run", "consolidate", "pos"]).status.code(), Some(0));
+    let o = run("alice", &alice, &["run", "reshard", "pos"]);
+    assert_eq!(o.status.code(), Some(0), "reshard: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["data"]["rows_moved"].as_u64().is_some());
+    assert_eq!(run("alice", &alice, &["run", "overlap", "pos"]).status.code(), Some(0));
+    assert_eq!(run("alice", &alice, &["run", "reclaim", "--yes"]).status.code(), Some(5), "the tenant reclaimed the store");
+    let o = run("root", &root, &["run", "reclaim", "--yes"]);
+    assert_eq!(o.status.code(), Some(0), "reclaim: {}", String::from_utf8_lossy(&o.stderr));
+    stop(g);
+}

@@ -60,6 +60,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
     {
         return run_tenant(&a[1..], &|k| std::env::var_os(k));
     }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("maintenance")
+    {
+        return run_maintenance(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -807,4 +812,105 @@ fn run_tenant(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExi
         crate::tenants::render(delete, &data)
     };
     w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 })
+}
+
+/// `maintenance status INDEX [--check]` and `maintenance run JOB [INDEX]`.
+fn run_maintenance(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    use crate::maintenance::Job;
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let verb = args.first().map(String::as_str);
+    let (job, skip) = match (verb, args.get(1).map(String::as_str)) {
+        (None | Some("-h" | "--help"), _) => return w(args::MAINTENANCE_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        (Some("status"), _) => (None, 1),
+        (Some("run"), Some("consolidate")) => (Some(Job::Consolidate), 2),
+        (Some("run"), Some("reshard")) => (Some(Job::Reshard), 2),
+        (Some("run"), Some("overlap")) => (Some(Job::Overlap), 2),
+        (Some("run"), Some("reclaim")) => (Some(Job::Reclaim), 2),
+        _ => return new_failure(args, "maintenance", &usage(format!("unknown maintenance command\n\n{}", args::MAINTENANCE_USAGE))),
+    };
+    let command = args[..skip].join(" ").replacen("", "maintenance ", 1);
+    let fail = |e: CliError| new_failure(args, &command, &e);
+    let (mut check, mut yes, mut tau, mut rest) = (false, false, None, Vec::new());
+    let mut it = args[skip..].iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--check" if job.is_none() && !check => check = true,
+            "--yes" if job == Some(Job::Reclaim) && !yes => yes = true,
+            "--tau" if job == Some(Job::Overlap) && tau.is_none() => {
+                let Some(v) = it.next() else { return fail(usage("missing value for '--tau'".to_owned())) };
+                if !v.parse::<f32>().is_ok_and(|t| t.is_finite() && t > 0.0) {
+                    return fail(usage(format!("--tau {v:?} is not a positive number")));
+                }
+                tau = Some(v.clone());
+            }
+            "--check" | "--yes" | "--tau" => return fail(usage(format!("'{a}' is given twice or does not go with '{command}'"))),
+            _ => rest.push(a.clone()),
+        }
+    }
+    let c = match args::parse_client(&rest, args::MAINTENANCE_USAGE) {
+        Ok(Some(c)) => c,
+        Ok(None) => return w(args::MAINTENANCE_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(m) => return fail(usage(m)),
+    };
+    let index = match (job, c.operands.as_slice()) {
+        (Some(Job::Reclaim), []) => None,
+        (Some(Job::Reclaim), _) => return fail(usage("'maintenance run reclaim' works on the whole store: it takes no index".to_owned())),
+        (_, [i]) => Some(i.clone()),
+        _ => return fail(usage(format!("'{command}' takes one index name"))),
+    };
+    let e = match resolve_client(&c, env) {
+        Ok(e) => e,
+        Err(e) => return fail(e),
+    };
+    if job == Some(Job::Reclaim) {
+        let question = format!(
+            "reclaim space on the whole store at {} (profile {})? It compacts every shard and can take long.",
+            crate::output::cell(e.addr.value.as_deref().unwrap_or("-")),
+            crate::output::cell(e.profile.as_deref().unwrap_or("-"))
+        );
+        if let Err(err) = confirmed(&c, yes, &command, &question) {
+            return fail(err);
+        }
+    }
+    let mut s = match session_for(&e, &c) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let (data, code) = match job {
+        None => {
+            let name = index.as_deref().unwrap_or_default();
+            let mut d = match crate::maintenance::health(&mut s, name) {
+                Ok(d) => d,
+                Err(e) => return fail(e),
+            };
+            let mut ok = d["healthy"] == true;
+            if check {
+                match crate::maintenance::check(&mut s, name) {
+                    Ok(p) => {
+                        ok &= p.is_empty();
+                        d["problems"] = serde_json::Value::Array(p);
+                    }
+                    Err(e) => return fail(e),
+                }
+            }
+            (d, if ok { 0 } else { ErrorCode::Partial as u8 })
+        }
+        Some(j) => match crate::maintenance::run(&mut s, j, index.as_deref(), tau.as_deref()) {
+            Ok(d) => (d, 0),
+            Err(e) => return fail(e),
+        },
+    };
+    let text = if c.json {
+        format!("{}\n", crate::output::envelope(&command, e.addr.value.as_deref(), if code == 0 { "ok" } else { "attention" }, data, &[]))
+    } else {
+        let mut t = String::new();
+        if let Some(m) = data.as_object() {
+            for (k, v) in m {
+                t += &format!("{}: {}\n", crate::output::cell(k), crate::output::cell(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)));
+            }
+        }
+        t
+    };
+    w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code })
 }
