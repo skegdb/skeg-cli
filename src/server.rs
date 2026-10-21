@@ -377,14 +377,15 @@ mod tests {
         for (name, body, says, left) in [
             ("holder", "sleep 6012 & exit 0", "exited at startup", "sleep 6012"),
             ("silent", "exec sleep 6011", "did not announce its address", "sleep 6011"),
-            ("dead", "exit 3", "exited at startup", "dead"),
+            ("dead", "exit 3", "exited at startup", ""),
         ] {
             let spec = fake(dir.path(), name, body);
             let t = Instant::now();
             let err = Server::start_within(&spec, dir.path(), false, limit).err().expect("a fake server started");
             assert!(err.to_string().contains(says), "{name}: {err}");
             assert!(t.elapsed() < limit + GROUP_DRAIN, "{name}: {:?}", t.elapsed());
-            assert!(!pgrep(left), "{name}: a process of it is alive");
+            let left = if left.is_empty() { spec.bin.display().to_string() } else { left.to_owned() };
+            assert!(!pgrep(&left), "{name}: a process of it is alive");
         }
     }
 
