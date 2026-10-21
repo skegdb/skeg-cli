@@ -139,7 +139,7 @@ fn a_refused_unsupported_or_misshapen_answer_is_said_as_such() {
 #[test]
 fn hostile_server_text_cannot_drive_the_terminal() {
     let dir = tempfile::tempdir().unwrap();
-    let (addr, _) = server(b"%2\r\n$6\r\nserver\r\n$11\r\nsk\x1b]0;x\x07eg!!\r\n$7\r\nversion\r\n$5\r\n0.8.0\r\n", FIGURES);
+    let (addr, _) = server(b"%2\r\n$6\r\nserver\r\n$12\r\nsk\x1b]0;x\x07eg!!\r\n$7\r\nversion\r\n$5\r\n0.8.0\r\n", FIGURES);
     let o = doctor(dir.path(), &["--addr", &addr]);
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
