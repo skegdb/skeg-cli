@@ -414,3 +414,50 @@ fn a_batch_answer_keeps_applied_refused_and_durability_apart() {
         other => panic!("mixed: {other:?}"),
     }
 }
+
+/// An item validator for these tests: `-ERR uncertain` is an answer that does
+/// not say whether it applied.
+fn item_with_uncertain(f: &skeg_resp3::Frame) -> Ack {
+    match f {
+        skeg_resp3::Frame::Error(e) if e.starts_with("ERR uncertain") => Ack::Uncertain(e.clone()),
+        other => ack_ok(other),
+    }
+}
+
+/// An item whose outcome is unknown makes the batch's unknown, keeping what
+/// is known of the others; an item out of shape is still a stream out of step.
+#[test]
+fn a_batch_with_an_uncertain_item_is_uncertain() {
+    use skeg_resp3::Frame;
+    let ok = || Frame::Simple("OK".into());
+    let unc = || Frame::Error("ERR uncertain: storage".into());
+    let err = || Frame::Error("ERR wrong kind".into());
+    let judge = |items: Vec<Frame>| ack_batch(items.len(), item_with_uncertain)(&Frame::Array(items));
+    assert!(matches!(judge(vec![unc()]), Ack::Uncertain(_)), "{:?}", judge(vec![unc()]));
+    match judge(vec![ok(), unc()]) {
+        Ack::Uncertain(m) => assert!(m.contains("1 of 2 applied") && m.contains("1 of 2 unknown"), "{m}"),
+        other => panic!("applied and unknown: {other:?}"),
+    }
+    match judge(vec![err(), unc()]) {
+        Ack::Uncertain(m) => assert!(m.contains("1 of 2 not applied"), "{m}"),
+        other => panic!("refused and unknown: {other:?}"),
+    }
+    assert_eq!(judge(vec![Frame::Null, unc()]), Ack::Unrelated, "an item out of shape is a stream out of step");
+}
+
+/// Through a session: an uncertain batch is unknown (exit 6) and the session
+/// stays usable; an unrelated answer leaves it unusable.
+#[test]
+fn uncertainty_keeps_the_session_desync_ends_it() {
+    let (target, _, t) = answering(vec![b"*2\r\n+OK\r\n-ERR uncertain: storage\r\n".to_vec(), b"*1\r\n_\r\n".to_vec()], 64);
+    let mut session = Session::open(&target, None).unwrap();
+    let args = [b"MSET".as_slice(), b"a", b"b"];
+    let e = session.mutate(&args, &ack_batch(2, item_with_uncertain)).expect_err("an uncertain batch was confirmed");
+    assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
+    assert!(session.usable(), "an uncertain answer, in step, ended the session");
+    let e = session.mutate(&args[..2], &ack_batch(1, item_with_uncertain)).expect_err("an unrelated answer was confirmed");
+    assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown));
+    assert!(!session.usable(), "an answer out of shape left the session usable");
+    drop(session);
+    t.join().unwrap();
+}
