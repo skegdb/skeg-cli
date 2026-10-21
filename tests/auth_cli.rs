@@ -230,10 +230,50 @@ fn a_second_writer_is_refused_while_the_first_holds_the_lock() {
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
     let before = f.bytes();
     let o = f.create("a", "t", "p");
-    assert!(err(&o).contains("held by another skeg-cli auth command"), "{}", err(&o));
+    assert!(err(&o).contains("held by a running server or another skeg-cli auth command"), "{}", err(&o));
     assert_eq!(f.bytes(), before);
     drop(lock);
     assert!(f.create("a", "t", "p").status.success());
+}
+
+/// A temporary left by a crash lends the new store neither its mode nor its
+/// target: the save makes its own, 0600, and leaves nothing behind.
+#[test]
+fn a_stale_temporary_lends_the_store_neither_its_mode_nor_its_target() {
+    let f = Fixture::new();
+    f.init("root", "ops", "p0");
+    let tmp = f.dir.path().join("auth.kdb.tmp");
+    std::fs::write(&tmp, b"stale").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(f.create("a", "t", "p").status.success());
+    let mode = std::fs::symlink_metadata(f.store()).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o600, "the store took the stale temporary's mode");
+
+    let outside = f.dir.path().join("outside");
+    std::fs::write(&outside, b"not the store").unwrap();
+    std::os::unix::fs::symlink(&outside, &tmp).unwrap();
+    assert!(f.create("b", "t", "p").status.success());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"not the store", "the save wrote through a link");
+    assert!(std::fs::symlink_metadata(f.store()).unwrap().is_file(), "the store is a link");
+    f.ok(&["auth", "verify", "--store", &f.s()]);
+    assert!(!f.names().contains(&"auth.kdb.tmp".to_owned()), "{:?}", f.names());
+}
+
+/// A store with a second name is guarded by two leases, one per name: refused
+/// by every command, unchanged.
+#[test]
+fn a_store_with_a_second_name_is_refused_unchanged() {
+    let f = Fixture::new();
+    f.init("root", "ops", "p0");
+    let alias = f.dir.path().join("alias.kdb");
+    std::fs::hard_link(f.store(), &alias).unwrap();
+    let before = f.bytes();
+    for o in [f.run(&["auth", "verify", "--store", &f.s()]), f.create("a", "t", "p"), f.passwd("root", "p")] {
+        assert!(err(&o).contains("has another name"), "{}", err(&o));
+    }
+    let o = f.run(&["auth", "user", "delete", "--store", alias.to_str().unwrap(), "--user", "root"]);
+    assert!(err(&o).contains("has another name"), "{}", err(&o));
+    assert_eq!(f.bytes(), before);
 }
 
 // ---- lifecycle against a real server ----
@@ -249,10 +289,20 @@ struct Live {
 
 impl Live {
     fn start(data: &Path, store: &Path) -> Self {
-        use std::io::BufRead;
-        let mut child = Command::new(server_bin())
-            .args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0", "--tenant-auth", store.to_str().unwrap()])
+        Self::start_with(data, store, &[])
+    }
+
+    fn server(data: &Path, store: &Path, extra: &[&str]) -> Command {
+        let mut c = Command::new(server_bin());
+        c.args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0", "--tenant-auth", store.to_str().unwrap()])
             .args(["--tenant-strict", "--admin-tenant", "ops"])
+            .args(extra);
+        c
+    }
+
+    fn start_with(data: &Path, store: &Path, extra: &[&str]) -> Self {
+        use std::io::BufRead;
+        let mut child = Self::server(data, store, extra)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -329,5 +379,69 @@ fn the_server_applies_the_store_at_each_start() {
     assert!(srv.login("alice", "alice-pw").is_err(), "the old password still works");
     assert!(list(&mut srv.login("alice", "alice-new").unwrap()).contains("name=shared "));
     assert!(srv.login("bob", "bob-pw").is_err(), "a deleted login still works");
+    srv.stop();
+}
+
+/// A running server holds the credentials' lease, exclusive when it writes
+/// them and shared when it only serves: either way a CLI write is refused
+/// before it reads or changes the store, and goes through once it stops.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn a_running_server_refuses_a_cli_write_until_it_stops() {
+    let f = Fixture::new();
+    let data = f.dir.path().join("data");
+    f.init("root", "ops", "root-pw");
+    for extra in [&[][..], &["--serve"][..]] {
+        let srv = Live::start_with(&data, &f.store(), extra);
+        let before = f.bytes();
+        for o in [f.create("a", "t", "p"), f.passwd("root", "x"), f.run(&["auth", "user", "delete", "--store", &f.s(), "--user", "root"])] {
+            assert!(!o.status.success(), "{extra:?}: a CLI write went through");
+            assert!(err(&o).contains("held by a running server"), "{extra:?}: {}", err(&o));
+        }
+        assert_eq!(f.bytes(), before, "{extra:?}");
+        assert!(srv.login("root", "root-pw").is_ok(), "{extra:?}");
+        srv.stop();
+    }
+    assert!(f.create("a", "t", "p").status.success(), "refused after the server stopped");
+}
+
+/// A lease held by a CLI writer, here by this process, refuses a server's
+/// start, writable or serving; once released, the server starts.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn a_held_cli_lease_refuses_a_server_start() {
+    use std::os::fd::AsRawFd;
+    let f = Fixture::new();
+    let data = f.dir.path().join("data");
+    f.init("root", "ops", "root-pw");
+    Live::start(&data, &f.store()).stop();
+    let before = f.bytes();
+    let lock = std::fs::OpenOptions::new().read(true).write(true).open(f.dir.path().join("auth.kdb.lock")).unwrap();
+    // SAFETY: flock takes no pointers.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    for extra in [&[][..], &["--serve"][..]] {
+        let mut child = Live::server(&data, &f.store(), extra)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(std::time::Instant::now() < deadline, "{extra:?}: the server started under a held lease");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+        assert!(!status.success(), "{extra:?}");
+        assert!(stderr.contains("is held by another user of these credentials"), "{extra:?}: {stderr}");
+    }
+    assert_eq!(f.bytes(), before);
+    drop(lock);
+    let srv = Live::start_with(&data, &f.store(), &["--serve"]);
+    assert!(srv.login("root", "root-pw").is_ok());
     srv.stop();
 }
