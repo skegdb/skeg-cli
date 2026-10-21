@@ -70,6 +70,11 @@ impl Server {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         for (k, _) in std::env::vars_os() {
             if k.to_string_lossy().starts_with("SKEG_") {
                 cmd.env_remove(k);
@@ -111,9 +116,14 @@ impl Server {
                     server.addr = addr;
                     break;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {
+                // Its output closed is no answer yet: the exit, if it is
+                // one, is what the error names.
+                Err(e) if Instant::now() < deadline => {
                     if let Some(status) = server.child_mut().try_wait()? {
                         return Err(server.failure(&format!("the server exited at startup ({status})")));
+                    }
+                    if e == mpsc::RecvTimeoutError::Disconnected {
+                        std::thread::sleep(Duration::from_millis(20));
                     }
                 }
                 Err(_) => return Err(server.failure("the server did not announce its address")),
@@ -193,9 +203,11 @@ impl Server {
     /// group to be gone: true if it is within [`GROUP_DRAIN`].
     fn end_group(&mut self) -> bool {
         let Some(mut child) = self.child.take() else { return true };
+        let pid = child.id();
+        kill_group(pid);
         let _ = child.kill();
         let _ = child.wait();
-        true
+        group_gone_within(pid, GROUP_DRAIN)
     }
 
     fn child_mut(&mut self) -> &mut Child {
