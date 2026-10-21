@@ -117,7 +117,7 @@ fn a_lost_ack_is_unknown_and_the_write_is_sent_once() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    let e = session.mutate(&[b"SET", b"k", b"v"]).err().expect("an unanswered write was confirmed");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).err().expect("an unanswered write was confirmed");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
     drop(session);
     t.join().unwrap();
@@ -139,11 +139,11 @@ fn a_write_s_outcome_is_the_one_the_server_gave() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    assert_eq!(session.mutate(&[b"SET", b"k", b"v"]).unwrap().1, WriteOutcome::Confirmed);
-    let e = session.mutate(&[b"SET", b"k", b"v"]).err().expect("a refused write was confirmed");
+    assert_eq!(session.mutate(&[b"SET".as_slice(), b"k", b"v"]).unwrap().1, WriteOutcome::Confirmed);
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).err().expect("a refused write was confirmed");
     assert_eq!(e.write_outcome, Some(WriteOutcome::Rejected), "{}", e.message);
     std::thread::sleep(target.timeout);
-    let e = session.mutate(&[b"SET", b"k", b"v"]).err().expect("a write past the deadline was sent");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).err().expect("a write past the deadline was sent");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::Timeout, Some(WriteOutcome::NotSent)), "{}", e.message);
     drop(session);
     t.join().unwrap();
