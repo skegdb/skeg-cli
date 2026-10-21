@@ -23,6 +23,7 @@ COMMANDS:
     auth       Manage the logins of an auth store offline.
     backup     Create, verify or restore a bundle of a stopped store.
     profile    Manage the client's connection profiles.
+    status     Whether a server answers, who it says it is, and what this login may read.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -653,49 +654,72 @@ A password file is shown as set or unset, never as a path. `use` changes only
 the local choice.
 ";
 
+/// The arguments of a new client command: operands, the connection flags,
+/// and the common switches. A flag given twice is a usage error; `None` for
+/// help.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientArgs {
+    pub operands: Vec<String>,
+    pub flags: crate::profile::Flags,
+    pub client_config: Option<PathBuf>,
+    pub json: bool,
+    pub no_input: bool,
+}
+
+/// # Errors
+///
+/// A usage error, as the message to print.
+pub fn parse_client(args: &[String], usage: &str) -> Result<Option<ClientArgs>, String> {
+    let mut rest = args.iter().map(String::as_str);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut c = ClientArgs::default();
+    while let Some(a) = rest.next() {
+        if a == "-h" || a == "--help" {
+            return Ok(None);
+        }
+        if !a.starts_with("--") {
+            c.operands.push(a.to_owned());
+            continue;
+        }
+        if !seen.insert(a.to_owned()) {
+            return Err(format!("'{a}' is given twice"));
+        }
+        match a {
+            "--json" => c.json = true,
+            "--no-input" => c.no_input = true,
+            _ => {
+                let value = rest.next().ok_or_else(|| format!("missing value for '{a}'"))?.to_owned();
+                match a {
+                    "--client-config" => c.client_config = Some(PathBuf::from(value)),
+                    "--profile" => c.flags.profile = Some(value),
+                    "--addr" => c.flags.addr = Some(value),
+                    "--user" => c.flags.user = Some(value),
+                    "--password-file" => c.flags.password_file = Some(PathBuf::from(value)),
+                    "--connect-timeout" => c.flags.connect_timeout_ms = Some(value),
+                    "--timeout" => c.flags.timeout_ms = Some(value),
+                    other => return Err(format!("unknown flag '{other}'\n\n{usage}")),
+                }
+            }
+        }
+    }
+    Ok(Some(c))
+}
+
 /// `profile ...`: `None` for help. A flag given twice is a usage error.
 ///
 /// # Errors
 ///
 /// A usage error, as the message to print.
 pub fn parse_profile(args: &[String]) -> Result<Option<ProfileCommand>, String> {
-    let mut rest = args.iter().map(String::as_str);
-    let verb = match rest.next() {
+    let verb = match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => return Ok(None),
         Some(v) => v,
     };
-    let mut name: Option<String> = None;
-    let mut seen = std::collections::BTreeSet::new();
-    let (mut flags, mut client_config, mut json) = (crate::profile::Flags::default(), None, false);
-    while let Some(a) = rest.next() {
-        if a == "-h" || a == "--help" {
-            return Ok(None);
-        }
-        if !a.starts_with("--") {
-            if name.replace(a.to_owned()).is_some() {
-                return Err(format!("one profile name only\n\n{PROFILE_USAGE}"));
-            }
-            continue;
-        }
-        if !seen.insert(a.to_owned()) {
-            return Err(format!("'{a}' is given twice"));
-        }
-        if a == "--json" {
-            json = true;
-            continue;
-        }
-        let value = rest.next().ok_or_else(|| format!("missing value for '{a}'"))?.to_owned();
-        match a {
-            "--client-config" => client_config = Some(PathBuf::from(value)),
-            "--profile" => flags.profile = Some(value),
-            "--addr" => flags.addr = Some(value),
-            "--user" => flags.user = Some(value),
-            "--password-file" => flags.password_file = Some(PathBuf::from(value)),
-            "--connect-timeout" => flags.connect_timeout_ms = Some(value),
-            "--timeout" => flags.timeout_ms = Some(value),
-            other => return Err(format!("unknown flag '{other}'\n\n{PROFILE_USAGE}")),
-        }
+    let Some(c) = parse_client(&args[1..], PROFILE_USAGE)? else { return Ok(None) };
+    if c.operands.len() > 1 {
+        return Err(format!("one profile name only\n\n{PROFILE_USAGE}"));
     }
+    let (name, flags, client_config, json) = (c.operands.into_iter().next(), c.flags, c.client_config, c.json);
     let named = |name: Option<String>| name.ok_or_else(|| format!("'profile {verb}' requires NAME"));
     let action = match verb {
         "add" => ProfileAction::Add(named(name)?),
@@ -707,3 +731,17 @@ pub fn parse_profile(args: &[String]) -> Result<Option<ProfileCommand>, String> 
     };
     Ok(Some(ProfileCommand { action, flags, client_config, json }))
 }
+
+pub const STATUS_USAGE: &str = "skeg-cli status - whether a server answers, and to whom
+
+USAGE:
+    skeg-cli status [--json] [--profile NAME] [--addr IP:PORT] [--user USER]
+                    [--password-file FILE] [--connect-timeout MS] [--timeout MS]
+                    [--client-config FILE] [--no-input]
+
+Connects, says HELLO (with the login, if any), times a PING, and asks for the
+operator's figures (SKEG.STATS). A refusal of those figures leaves the server
+reachable: the section says unavailable (permission_denied). Exit 0 when the
+server answers; 5 when the login is refused; 4 past the deadline; 1 when
+nothing answers; 2 for a usage error.
+";

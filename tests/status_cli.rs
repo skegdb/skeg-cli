@@ -5,7 +5,7 @@
 //! ignored by default - against a real skeg 0.8 (`SKEG_CLI_TEST_SERVER`).
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

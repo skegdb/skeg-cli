@@ -12,6 +12,7 @@ COMMANDS:
     auth       Manage the logins of an auth store offline.
     backup     Create, verify or restore a bundle of a stopped store.
     profile    Manage the client's connection profiles.
+    status     Whether a server answers, who it says it is, and what this login may read.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.

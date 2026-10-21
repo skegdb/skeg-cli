@@ -35,6 +35,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
     {
         return run_profile(&a[1..], &|k| std::env::var_os(k));
     }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("status")
+    {
+        return run_status(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -288,5 +293,46 @@ fn profile_command(cmd: &args::ProfileCommand, env: &dyn Fn(&str) -> Option<OsSt
             text += &line("timeout_ms", e.timeout_ms.value.map(|v| v.to_string()), e.timeout_ms.source);
             out(&text)
         }
+    }
+}
+
+/// A new command's failure: a JSON v1 error on stderr with `--json` among its
+/// arguments, else a line; its exit code.
+fn new_failure(args: &[String], command: &str, e: &crate::error::CliError) -> CliExit {
+    if args.iter().any(|a| a == "--json") {
+        crate::output::err(&format!("{}\n", crate::output::error_envelope(command, e)));
+    } else {
+        e!("skeg-cli: {}", e.message);
+    }
+    CliExit { code: e.code as u8 }
+}
+
+/// `status`: exit 0 when the server answers, whatever this login may read.
+fn run_status(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let c = match args::parse_client(args, args::STATUS_USAGE) {
+        Ok(Some(c)) if c.operands.is_empty() => c,
+        Ok(Some(c)) => return new_failure(args, "status", &usage(format!("'status' takes no operand ({:?})", c.operands[0]))),
+        Ok(None) => return w(args::STATUS_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(m) => return new_failure(args, "status", &usage(m)),
+    };
+    let run = || -> Result<String, CliError> {
+        let file = match c.client_config.clone().or_else(|| crate::profile::default_path(env)) {
+            Some(path) => crate::profile::load(&path)?,
+            None => crate::profile::Profiles { schema_version: 1, ..Default::default() },
+        };
+        let e = crate::profile::resolve(&c.flags, env, &file)?;
+        let login = crate::session::credentials(&e, c.no_input, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
+        let data = crate::status::status(&e, login.as_ref())?;
+        Ok(if c.json {
+            format!("{}\n", crate::output::envelope("status", e.addr.value.as_deref(), "ok", data, &[]))
+        } else {
+            crate::status::render(&data)
+        })
+    };
+    match run() {
+        Ok(text) => w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(e) => new_failure(args, "status", &e),
     }
 }

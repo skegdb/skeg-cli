@@ -380,6 +380,7 @@ pub struct Session {
     max_reply: usize,
     scan: Scan,
     broken: Option<String>,
+    hello: Frame,
 }
 
 fn timed_out() -> io::Error {
@@ -410,14 +411,17 @@ impl Session {
         let sock = TcpStream::connect_timeout(&target.addr, target.connect_timeout.min(target.timeout))
             .map_err(|e| CliError::from_io(&io::Error::new(e.kind(), format!("cannot connect to {}: {e}", target.addr)), None))?;
         let _ = sock.set_nodelay(true);
-        let mut session = Self { sock, buf: BytesMut::new(), deadline, max_reply, scan: Scan::default(), broken: None };
+        let mut session = Self { sock, buf: BytesMut::new(), deadline, max_reply, scan: Scan::default(), broken: None, hello: Frame::Null };
         let mut args: Vec<&[u8]> = vec![b"HELLO", b"3"];
         if let Some(l) = login {
             args.extend([b"AUTH".as_slice(), l.user.as_bytes(), l.password.expose()]);
         }
         session.send(&args).map_err(|(e, _)| CliError::from_io(&e, None))?;
         match session.receive().map_err(|e| CliError::from_io(&e, None))? {
-            Frame::Map(_) => Ok(session),
+            hello @ Frame::Map(_) => {
+                session.hello = hello;
+                Ok(session)
+            }
             Frame::Error(e) if refusal(&e) => Err(fail(ErrorCode::Denied, e, None)),
             Frame::Error(e) => Err(fail(ErrorCode::Operational, format!("HELLO: {e}"), None)),
             other => Err(fail(ErrorCode::Operational, format!("HELLO answered with a {} frame, not a map", kind(&other)), None)),
@@ -475,6 +479,12 @@ impl Session {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// The server's answer to `HELLO`: its name, version and protocol.
+    #[must_use]
+    pub fn hello(&self) -> &Frame {
+        &self.hello
     }
 
     /// Bytes the reply scan examined so far: what a test reads to see that
