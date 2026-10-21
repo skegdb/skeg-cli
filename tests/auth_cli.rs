@@ -391,7 +391,7 @@ fn a_running_server_refuses_a_cli_write_until_it_stops() {
     let f = Fixture::new();
     let data = f.dir.path().join("data");
     f.init("root", "ops", "root-pw");
-    for extra in [&[][..], &["--serve"][..]] {
+    for extra in [&[][..], &["--mode", "serve"][..]] {
         let srv = Live::start_with(&data, &f.store(), extra);
         let before = f.bytes();
         for o in [f.create("a", "t", "p"), f.passwd("root", "x"), f.run(&["auth", "user", "delete", "--store", &f.s(), "--user", "root"])] {
@@ -419,7 +419,7 @@ fn a_held_cli_lease_refuses_a_server_start() {
     let lock = std::fs::OpenOptions::new().read(true).write(true).open(f.dir.path().join("auth.kdb.lock")).unwrap();
     // SAFETY: flock takes no pointers.
     assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
-    for extra in [&[][..], &["--serve"][..]] {
+    for extra in [&[][..], &["--mode", "serve"][..]] {
         let mut child = Live::server(&data, &f.store(), extra)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -441,7 +441,7 @@ fn a_held_cli_lease_refuses_a_server_start() {
     }
     assert_eq!(f.bytes(), before);
     drop(lock);
-    let srv = Live::start_with(&data, &f.store(), &["--serve"]);
+    let srv = Live::start_with(&data, &f.store(), &["--mode", "serve"]);
     assert!(srv.login("root", "root-pw").is_ok());
     srv.stop();
 }
