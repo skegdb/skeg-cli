@@ -74,7 +74,10 @@ fn shape_in(route: &str, f: &Frame) -> serde_json::Value {
         Frame::Simple(s) => json!({"simple": tenants(s)}),
         Frame::Error(e) => json!({"error": tenants(e)}),
         Frame::Integer(i) => json!({"integer": i}),
-        Frame::Bulk(b) => json!({"bulk": tenants(&String::from_utf8_lossy(b))}),
+        Frame::Bulk(b) => match std::str::from_utf8(b) {
+            Ok(s) => json!({"bulk": tenants(s)}),
+            Err(_) => json!({"bulk_hex": b.iter().map(|x| format!("{x:02x}")).collect::<String>()}),
+        },
         Frame::Null => json!("null"),
         Frame::Boolean(b) => json!({"boolean": b}),
         Frame::Double(d) => json!({"double": d}),
@@ -266,6 +269,145 @@ fn ux05_routes_as_the_named_binary_answers_them() {
     stop(g);
 
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/ux05/{}.jsonl", sha_prefix(&server_bin())));
+    let lines: Vec<String> = book.0.iter().map(|v| v.to_string()).collect();
+    if std::env::var_os("SKEG_CLI_FIXTURE_WRITE").is_some() {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    for (got, want) in lines.iter().zip(want.lines()) {
+        assert_eq!(got, want);
+    }
+    assert_eq!(lines.len(), want.lines().count());
+}
+
+fn f32s(v: &[f32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// The UX06 routes, KV and vectors, as the named binary answers them, in
+/// `tests/fixtures/ux06/<binary sha256 prefix>.jsonl`.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn ux06_routes_as_the_named_binary_answers_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, store) = (dir.path().join("data"), dir.path().join("auth.kdb"));
+    let (root, alice) = (password(dir.path(), "root"), password(dir.path(), "alice"));
+    let s = store.to_str().unwrap();
+    for args in [
+        vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", root.to_str().unwrap()],
+        vec!["auth", "user", "create", "--store", s, "--user", "alice", "--tenant", "acme", "--password-file", alice.to_str().unwrap()],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(&args).args(CHEAP).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (g, addr) = start(&data, &["--tenant-auth", s, "--tenant-strict", "--admin-tenant", "ops"]);
+    let mut book = Book(Vec::new());
+    let mut a = conn(&addr, Some(("alice", &alice)));
+    let raw = |args: &[&[u8]]| args.iter().map(|x| x.to_vec()).collect::<Vec<_>>();
+
+    // KV.
+    for (name, args) in [
+        ("get absent", vec!["GET", "k"]),
+        ("set", vec!["SET", "k", "v"]),
+        ("get", vec!["GET", "k"]),
+        ("set empty", vec!["SET", "e", ""]),
+        ("get empty", vec!["GET", "e"]),
+        ("append", vec!["APPEND", "k", "ab"]),
+        ("append absent", vec!["APPEND", "fresh", "ab"]),
+        ("incr absent", vec!["INCR", "n"]),
+        ("incrby", vec!["INCRBY", "n", "41"]),
+        ("decrby", vec!["DECRBY", "n", "2"]),
+        ("incrby overflow", vec!["INCRBY", "n", "9223372036854775807"]),
+        ("incrby not a number", vec!["INCRBY", "n", "x"]),
+        ("incr not integer value", vec!["INCR", "k"]),
+        ("exists", vec!["EXISTS", "k", "e", "ghost"]),
+        ("mget", vec!["MGET", "k", "ghost", "e"]),
+        ("mset one key", vec!["MSET", "m1", "1"]),
+        ("mset many keys", vec!["MSET", "m1", "1", "m2", "2", "m3", "3", "m4", "4", "m5", "5", "m6", "6", "m7", "7", "m8", "8"]),
+        ("mset hash tag", vec!["MSET", "{t}a", "1", "{t}b", "2"]),
+        ("del", vec!["DEL", "k", "e", "ghost"]),
+        ("del absent", vec!["DEL", "ghost"]),
+    ] {
+        book.case(name, "tenant", &mut a, &args);
+    }
+    book.case_raw("set binary", "tenant", &mut a, &raw(&[b"SET", b"b", b"\x00\xff\xfe"]), &["SET", "b", "(00 ff fe)"]);
+    book.case("get binary", "tenant", &mut a, &["GET", "b"]);
+    book.case_raw("set reserved key", "tenant", &mut a, &raw(&[b"SET", b"\x00vpx", b"1"]), &["SET", "(00)vpx", "1"]);
+    book.case_raw("get reserved key", "tenant", &mut a, &raw(&[b"GET", b"\x00vpx"]), &["GET", "(00)vpx"]);
+
+    // Vectors.
+    book.case("create", "tenant", &mut a, &["SKEG.VINDEX.CREATE", "v", "4", "KIND", "tq2", "BACKEND", "disk", "PERSISTENCE", "durable"]);
+    let (one, two) = (f32s(&[1.0, 0.0, 0.0, 0.0]), f32s(&[0.0, 1.0, 0.0, 0.0]));
+    let max = u64::MAX.to_string();
+    for (name, args, shown) in [
+        ("vset", raw(&[b"SKEG.VSET", b"v", b"1", &one]), vec!["SKEG.VSET", "v", "1", "[1,0,0,0]"]),
+        ("vset u64 max", raw(&[b"SKEG.VSET", b"v", max.as_bytes(), &two]), vec!["SKEG.VSET", "v", "u64::MAX", "[0,1,0,0]"]),
+        ("vset id 2^64", raw(&[b"SKEG.VSET", b"v", b"18446744073709551616", &one]), vec!["SKEG.VSET", "v", "2^64", "[1,0,0,0]"]),
+        ("vset id negative", raw(&[b"SKEG.VSET", b"v", b"-1", &one]), vec!["SKEG.VSET", "v", "-1", "[1,0,0,0]"]),
+        ("vset wrong dim", raw(&[b"SKEG.VSET", b"v", b"3", &f32s(&[1.0, 2.0, 3.0])]), vec!["SKEG.VSET", "v", "3", "[1,2,3]"]),
+        ("vset 7 bytes", raw(&[b"SKEG.VSET", b"v", b"3", &one[..7]]), vec!["SKEG.VSET", "v", "3", "(7 bytes)"]),
+        ("vset nan", raw(&[b"SKEG.VSET", b"v", b"3", &f32s(&[f32::NAN, 0.0, 0.0, 0.0])]), vec!["SKEG.VSET", "v", "3", "[NaN,0,0,0]"]),
+        ("vset absent index", raw(&[b"SKEG.VSET", b"ghost", b"1", &one]), vec!["SKEG.VSET", "ghost", "1", "[1,0,0,0]"]),
+        ("vset payload", raw(&[b"SKEG.VSET", b"v", b"4", &one, b"PAYLOAD", b"lang=en n=3"]), vec!["SKEG.VSET", "v", "4", "[1,0,0,0]", "PAYLOAD", "lang=en n=3"]),
+        ("vset empty payload", raw(&[b"SKEG.VSET", b"v", b"5", &two, b"PAYLOAD", b""]), vec!["SKEG.VSET", "v", "5", "[0,1,0,0]", "PAYLOAD", ""]),
+        ("vset overwrite, no payload", raw(&[b"SKEG.VSET", b"v", b"4", &one]), vec!["SKEG.VSET", "v", "4", "[1,0,0,0]"]),
+        ("vget", raw(&[b"SKEG.VGET", b"v", b"1"]), vec!["SKEG.VGET", "v", "1"]),
+        ("vget u64 max", raw(&[b"SKEG.VGET", b"v", max.as_bytes()]), vec!["SKEG.VGET", "v", "u64::MAX"]),
+        ("vget absent id", raw(&[b"SKEG.VGET", b"v", b"99"]), vec!["SKEG.VGET", "v", "99"]),
+        ("vget absent index", raw(&[b"SKEG.VGET", b"ghost", b"1"]), vec!["SKEG.VGET", "ghost", "1"]),
+        (
+            "vmset mixed",
+            raw(&[b"SKEG.VMSET", b"v", b"6", &one, b"", b"7", &f32s(&[1.0]), b"", b"8", &two, b"lang=it"]),
+            vec!["SKEG.VMSET", "v", "6 [1,0,0,0] ''", "7 [1] ''", "8 [0,1,0,0] lang=it"],
+        ),
+        ("vmset bad id", raw(&[b"SKEG.VMSET", b"v", b"9", &one, b"", b"x", &one, b""]), vec!["SKEG.VMSET", "v", "9 [1,0,0,0] ''", "x [1,0,0,0] ''"]),
+        ("vmset bad length", raw(&[b"SKEG.VMSET", b"v", b"9", &one, b"", b"10", &one[..5], b""]), vec!["SKEG.VMSET", "v", "9 [1,0,0,0] ''", "10 (5 bytes) ''"]),
+        ("vmset absent index", raw(&[b"SKEG.VMSET", b"ghost", b"1", &one, b""]), vec!["SKEG.VMSET", "ghost", "1 [1,0,0,0] ''"]),
+        ("vsearch", raw(&[b"SKEG.VSEARCH", b"v", b"3", b"0", &one]), vec!["SKEG.VSEARCH", "v", "3", "0", "[1,0,0,0]"]),
+        ("vsearch withpayload", raw(&[b"SKEG.VSEARCH", b"v", b"10", b"0", &one, b"WITHPAYLOAD"]), vec!["SKEG.VSEARCH", "v", "10", "0", "[1,0,0,0]", "WITHPAYLOAD"]),
+        ("vsearch filter", raw(&[b"SKEG.VSEARCH", b"v", b"10", b"0", &one, b"FILTER", b"lang=en"]), vec!["SKEG.VSEARCH", "v", "10", "0", "[1,0,0,0]", "FILTER", "lang=en"]),
+        ("vsearch bad filter", raw(&[b"SKEG.VSEARCH", b"v", b"10", b"0", &one, b"FILTER", b"lang=("]), vec!["SKEG.VSEARCH", "v", "10", "0", "[1,0,0,0]", "FILTER", "lang=("]),
+        ("vsearch k 0", raw(&[b"SKEG.VSEARCH", b"v", b"0", b"0", &one]), vec!["SKEG.VSEARCH", "v", "0", "0", "[1,0,0,0]"]),
+        ("vsearch wrong dim", raw(&[b"SKEG.VSEARCH", b"v", b"3", b"0", &f32s(&[1.0])]), vec!["SKEG.VSEARCH", "v", "3", "0", "[1]"]),
+        ("vsearch absent index", raw(&[b"SKEG.VSEARCH", b"ghost", b"3", b"0", &one]), vec!["SKEG.VSEARCH", "ghost", "3", "0", "[1,0,0,0]"]),
+        ("vdel", raw(&[b"SKEG.VDEL", b"v", b"1"]), vec!["SKEG.VDEL", "v", "1"]),
+        ("vdel again", raw(&[b"SKEG.VDEL", b"v", b"1"]), vec!["SKEG.VDEL", "v", "1"]),
+        ("vdel absent index", raw(&[b"SKEG.VDEL", b"ghost", b"1"]), vec!["SKEG.VDEL", "ghost", "1"]),
+    ] {
+        book.case_raw(name, "tenant", &mut a, &args, &shown);
+    }
+    // EXPLAIN's text describes the plan; its shape is what is kept.
+    let f = a.call(&raw(&[b"SKEG.VSEARCH", b"v", b"3", b"0", &one, b"EXPLAIN"])).unwrap();
+    let shape = match &f {
+        Frame::Array(x) if x.len() == 2 => serde_json::json!({"array": [shape_in("SKEG.VSEARCH", &x[0]), {"varies": kind(&x[1])}]}),
+        other => shape_in("SKEG.VSEARCH", other),
+    };
+    book.0.push(serde_json::json!({"case": "vsearch explain", "as": "tenant", "command": ["SKEG.VSEARCH", "v", "3", "0", "[1,0,0,0]", "EXPLAIN"], "reply": shape}));
+
+    // A resharded index's dim refusal, and the quotas.
+    book.case("create for placement", "tenant", &mut a, &["SKEG.VINDEX.CREATE", "pos", "8", "KIND", "tq2", "BACKEND", "disk", "PERSISTENCE", "durable"]);
+    let mut vmset: Vec<Vec<u8>> = vec![b"SKEG.VMSET".to_vec(), b"pos".to_vec()];
+    for id in 0u32..64 {
+        let v: Vec<u8> = (0..8u32).flat_map(|j| (((id * 7 + j * 3) % 11) as f32 + if j == id % 8 { 10.0 } else { 0.0 }).to_le_bytes()).collect();
+        vmset.extend([id.to_string().into_bytes(), v, Vec::new()]);
+    }
+    a.call(&vmset).unwrap();
+    book.case("reshard", "tenant", &mut a, &["SKEG.VINDEX.RESHARD", "pos"]);
+    book.case_raw("resharded: vset wrong dim", "tenant", &mut a, &raw(&[b"SKEG.VSET", b"pos", b"100", &one]), &["SKEG.VSET", "pos", "100", "[1,0,0,0]"]);
+    book.case_raw("resharded: vsearch wrong dim", "tenant", &mut a, &raw(&[b"SKEG.VSEARCH", b"pos", b"3", b"0", &one]), &["SKEG.VSEARCH", "pos", "3", "0", "[1,0,0,0]"]);
+    let mut r = conn(&addr, Some(("root", &root)));
+    book.case("quota set vectors", "admin", &mut r, &["SKEG.QUOTA.SET", "acme", "1", "*"]);
+    book.case_raw("over vector quota: vset", "tenant", &mut a, &raw(&[b"SKEG.VSET", b"v", b"50", &one]), &["SKEG.VSET", "v", "50", "[1,0,0,0]"]);
+    book.case_raw("over vector quota: vmset", "tenant", &mut a, &raw(&[b"SKEG.VMSET", b"v", b"51", &one, b""]), &["SKEG.VMSET", "v", "51 [1,0,0,0] ''"]);
+    book.case("quota set disk", "admin", &mut r, &["SKEG.QUOTA.SET", "acme", "*", "1"]);
+    book.case_raw("over disk quota: vset", "tenant", &mut a, &raw(&[b"SKEG.VSET", b"v", b"52", &one]), &["SKEG.VSET", "v", "52", "[1,0,0,0]"]);
+    book.case("over disk quota: set", "tenant", &mut a, &["SET", "q", "v"]);
+    drop((a, r));
+    stop(g);
+
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/ux06/{}.jsonl", sha_prefix(&server_bin())));
     let lines: Vec<String> = book.0.iter().map(|v| v.to_string()).collect();
     if std::env::var_os("SKEG_CLI_FIXTURE_WRITE").is_some() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
