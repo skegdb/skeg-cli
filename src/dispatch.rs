@@ -429,9 +429,21 @@ fn run_index(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit
     let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
     let verb = args.first().map(String::as_str);
     let command = format!("index {}", verb.unwrap_or(""));
+    let (iw, rest) = match args::take_index_write(&args[1.min(args.len())..]) {
+        Ok(t) => t,
+        Err(m) => return new_failure(args, &command, &usage(m)),
+    };
     let c = match verb {
         None | Some("-h" | "--help") => return w(args::INDEX_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
-        Some("list" | "describe") => match args::parse_client(&args[1..], args::INDEX_USAGE) {
+        Some("create" | "drop") => match args::parse_client(&rest, args::INDEX_USAGE) {
+            Ok(Some(c)) => return run_index_write(args, &command, verb == Some("create"), &c, &iw, env),
+            Ok(None) => return w(args::INDEX_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+            Err(m) => return new_failure(args, &command, &usage(m)),
+        },
+        Some("list" | "describe") if iw != args::IndexWrite::default() => {
+            return new_failure(args, &command, &usage(format!("'{command}' takes no create or drop flag")));
+        }
+        Some("list" | "describe") => match args::parse_client(&rest, args::INDEX_USAGE) {
             Ok(Some(c)) => c,
             Ok(None) => return w(args::INDEX_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
             Err(m) => return new_failure(args, &command, &usage(m)),
@@ -469,4 +481,128 @@ fn run_index(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit
         Ok(text) => w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
         Err(e) => new_failure(args, &command, &e),
     }
+}
+
+/// Ask on the terminal whether to go on: true only for y or yes.
+fn confirm(question: &str) -> Result<bool, crate::error::CliError> {
+    use std::io::{BufRead, Write};
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").map_err(|e| crate::error::CliError { code: crate::error::ErrorCode::Usage, message: format!("cannot ask on the terminal ({e}); give --yes"), write_outcome: None })?;
+    let _ = write!(&tty, "{question} [y/N] ");
+    let mut line = String::new();
+    let _ = std::io::BufReader::new(&tty).read_line(&mut line);
+    Ok(matches!(line.trim(), "y" | "Y" | "yes" | "YES"))
+}
+
+/// `index create NAME ...` and `index drop NAME`.
+fn run_index_write(args: &[String], command: &str, create: bool, c: &args::ClientArgs, iw: &args::IndexWrite, env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let fail = |e: CliError| new_failure(args, command, &e);
+    let [name] = c.operands.as_slice() else { return fail(usage(format!("'{command}' takes one index name"))) };
+    if create {
+        if iw.yes {
+            return fail(usage("--yes is for drop".to_owned()));
+        }
+        let number = |what: &str, v: &Option<String>| -> Result<Option<u64>, CliError> {
+            v.as_ref().map(|s| s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| usage(format!("--{what} {s:?} is not a positive number")))).transpose()
+        };
+        let spec = (|| -> Result<crate::index::Create, CliError> {
+            let dim = number("dim", &iw.dim)?.ok_or_else(|| usage("'index create' requires --dim".to_owned()))?;
+            let backend = iw.backend.clone().ok_or_else(|| usage("'index create' requires --backend disk|flat".to_owned()))?;
+            let persistence = match (backend.as_str(), iw.persistence.as_deref()) {
+                ("disk", None | Some("durable")) => "durable",
+                ("disk", Some(p)) => return Err(usage(format!("a disk index is its files: --persistence {p} is not offered"))),
+                ("flat", Some("ephemeral")) => "ephemeral",
+                ("flat", _) => return Err(usage("a flat index holds its data in memory only: say so with --persistence ephemeral (its data is lost at restart)".to_owned())),
+                (b, _) => return Err(usage(format!("--backend {b}: disk or flat"))),
+            };
+            Ok(crate::index::Create { name: name.clone(), dim, kind: iw.kind.clone(), backend, persistence: persistence.to_owned(), l: number("l", &iw.l)?, if_not_exists: iw.if_not_exists })
+        })();
+        let spec = match spec {
+            Ok(s) => s,
+            Err(e) => return fail(e),
+        };
+        let (e, mut s) = match client_session(c, env) {
+            Ok(t) => t,
+            Err(e) => return fail(e),
+        };
+        let created = match crate::index::create(&mut s, &spec) {
+            Ok(c) => c,
+            Err(e) => return fail(e),
+        };
+        let flat_note = (spec.backend == "flat").then_some("flat: its data is held in memory only and lost at restart");
+        let (verified, effective, why) = match created.effective {
+            Ok(v) => (true, v, None),
+            Err(err) => (false, serde_json::Value::Null, Some(err.message)),
+        };
+        let outcome = if verified { "ok" } else { "created_unverified" };
+        let created_flag = if spec.if_not_exists { serde_json::Value::Null } else { serde_json::json!(true) };
+        let warnings: Vec<String> = flat_note.map(str::to_owned).into_iter().chain(why.clone()).collect();
+        let text = if c.json {
+            let data = serde_json::json!({"index": name, "created": created_flag, "verified": verified, "effective": effective, "requested": spec_json(&spec)});
+            format!("{}\n", crate::output::envelope(command, e.addr.value.as_deref(), outcome, data, &warnings))
+        } else {
+            let mut t = if spec.if_not_exists {
+                format!("index {} exists with these parameters (created now or before)\n", crate::output::cell(name))
+            } else {
+                format!("created index {}\n", crate::output::cell(name))
+            };
+            match &why {
+                None => t += &crate::index::render_info(name, &effective),
+                Some(w) => t += &format!("its parameters could not be read back: {}\n", crate::output::cell(w)),
+            }
+            if let Some(n) = flat_note {
+                t += &format!("note: {n}\n");
+            }
+            t
+        };
+        return match w(&text) {
+            Ok(()) => CliExit { code: if verified { 0 } else { ErrorCode::Partial as u8 } },
+            Err(_) => CliExit { code: 1 },
+        };
+    }
+    if iw != &(args::IndexWrite { yes: iw.yes, ..args::IndexWrite::default() }) {
+        return fail(usage("'index drop' takes no create flag".to_owned()));
+    }
+    let file = match c.client_config.clone().or_else(|| crate::profile::default_path(env)) {
+        Some(path) => crate::profile::load(&path),
+        None => Ok(crate::profile::Profiles { schema_version: 1, ..Default::default() }),
+    };
+    let effective = match file.and_then(|f| crate::profile::resolve(&c.flags, env, &f)) {
+        Ok(e) => e,
+        Err(e) => return fail(e),
+    };
+    if !iw.yes {
+        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            return fail(usage("'index drop' needs --yes when no terminal can confirm it".to_owned()));
+        }
+        let question = format!(
+            "drop index {} on {} (profile {}), with all its data?",
+            crate::output::cell(name),
+            crate::output::cell(effective.addr.value.as_deref().unwrap_or("-")),
+            crate::output::cell(effective.profile.as_deref().unwrap_or("-"))
+        );
+        match confirm(&question) {
+            Ok(true) => {}
+            Ok(false) => return fail(CliError { code: ErrorCode::Operational, message: "not confirmed: nothing was sent".to_owned(), write_outcome: Some(crate::error::WriteOutcome::NotSent) }),
+            Err(e) => return fail(e),
+        }
+    }
+    let (e, mut s) = match client_session(c, env) {
+        Ok(t) => t,
+        Err(e) => return fail(e),
+    };
+    if let Err(err) = crate::index::drop_index(&mut s, name) {
+        return fail(err);
+    }
+    let text = if c.json {
+        format!("{}\n", crate::output::envelope(command, e.addr.value.as_deref(), "ok", serde_json::json!({"index": name, "dropped": true}), &[]))
+    } else {
+        format!("dropped index {}\n", crate::output::cell(name))
+    };
+    w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 })
+}
+
+fn spec_json(s: &crate::index::Create) -> serde_json::Value {
+    serde_json::json!({"dim": s.dim, "kind": s.kind, "backend": s.backend, "persistence": s.persistence, "l": s.l, "if_not_exists": s.if_not_exists})
 }

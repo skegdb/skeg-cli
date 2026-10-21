@@ -25,7 +25,7 @@ COMMANDS:
     profile    Manage the client's connection profiles.
     status     Whether a server answers, who it says it is, and what this login may read.
     doctor     Read-only checks of the client's setup and of the server's answers.
-    index      List and describe the indexes this login can see.
+    index      List, describe, create and drop the indexes this login can see.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -838,12 +838,74 @@ pub const INDEX_USAGE: &str = "skeg-cli index - the indexes this login can see
 USAGE:
     skeg-cli index list [--json] [connection flags]
     skeg-cli index describe NAME [--json] [connection flags]
+    skeg-cli index create NAME --dim N --backend disk|flat [--kind KIND]
+                         [--persistence durable|ephemeral] [--l N] [--if-not-exists]
+                         [--json] [connection flags]
+    skeg-cli index drop NAME [--yes] [--json] [connection flags]
 
 Connection flags: --profile NAME, --addr IP:PORT, --user USER, --password-file FILE,
 --connect-timeout MS, --timeout MS, --client-config FILE, --no-input.
 
 `list` reads SKEG.VINDEX.LIST into rows (name, dim, kind, backend, counts; any
 other field under extra); `describe` gives SKEG.VINDEX.INFO's fields. An answer
-that cannot be read is an error, never an empty list. Exit 0; 5 when the server
-refuses this login; 1 for an absent index or an unreadable answer; 2 for a usage error.
+that cannot be read is an error, never an empty list.
+
+`create` sends the kind as given (or leaves it to the server) and shows the
+parameters the server kept, read back from INFO; a read-back that fails leaves
+the index created with its parameters unverified (exit 3). With --if-not-exists
+the index may have existed already. A disk index is durable; a flat one holds
+its data in memory only and needs --persistence ephemeral: its data is lost at
+restart. `drop` asks on the terminal first, or needs --yes; its answer lost is
+an unknown outcome (exit 6), never sent again.
+
+Exit 0; 5 when the server refuses this login; 1 for an absent index, a refusal
+or an unreadable answer; 2 for a usage error; 3 for a creation unverified; 6 for
+an outcome unknown.
 ";
+
+/// What `index create` and `index drop` were given beyond the connection flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexWrite {
+    pub dim: Option<String>,
+    pub kind: Option<String>,
+    pub backend: Option<String>,
+    pub persistence: Option<String>,
+    pub l: Option<String>,
+    pub if_not_exists: bool,
+    pub yes: bool,
+}
+
+/// The create/drop flags taken out of an index command's arguments.
+///
+/// # Errors
+///
+/// A flag given twice or without its value.
+pub fn take_index_write(args: &[String]) -> Result<(IndexWrite, Vec<String>), String> {
+    let (mut w, mut rest) = (IndexWrite::default(), Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--dim" => &mut w.dim,
+            "--kind" => &mut w.kind,
+            "--backend" => &mut w.backend,
+            "--persistence" => &mut w.persistence,
+            "--l" => &mut w.l,
+            "--if-not-exists" | "--yes" => {
+                let flag = if a == "--yes" { &mut w.yes } else { &mut w.if_not_exists };
+                if std::mem::replace(flag, true) {
+                    return Err(format!("'{a}' is given twice"));
+                }
+                continue;
+            }
+            _ => {
+                rest.push(a.clone());
+                continue;
+            }
+        };
+        if slot.is_some() {
+            return Err(format!("'{a}' is given twice"));
+        }
+        *slot = Some(it.next().ok_or_else(|| format!("missing value for '{a}'"))?.clone());
+    }
+    Ok((w, rest))
+}

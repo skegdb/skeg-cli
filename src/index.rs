@@ -18,6 +18,9 @@ pub(crate) fn refusal_or_error(what: &str, m: &str) -> CliError {
     CliError { code, message: format!("{what}: {m}"), write_outcome: None }
 }
 
+/// The largest dimension a server takes (CAPABILITIES' limits.max_dim).
+pub const MAX_DIM: u64 = 65_536;
+
 /// The fields of VINDEX.LIST a row must have, and those read as numbers.
 const REQUIRED: [&str; 4] = ["name", "dim", "kind", "backend"];
 const NUMBERS: [&str; 7] = ["dim", "n_vectors", "delta", "runs", "run_rows", "tombs", "base"];
@@ -49,8 +52,11 @@ pub fn parse_list(text: &str) -> Result<Vec<Value>, String> {
                     extra.insert(k.to_owned(), json!(v));
                 }
             }
-            if let Some(missing) = REQUIRED.iter().find(|k| !row.contains_key(**k)) {
+            if let Some(missing) = REQUIRED.iter().find(|k| row.get(**k).is_none_or(|v| v.as_str() == Some(""))) {
                 return Err(format!("line {}: no {missing}", i + 1));
+            }
+            if !row["dim"].as_u64().is_some_and(|d| (1..=MAX_DIM).contains(&d)) {
+                return Err(format!("line {}: dim {} is not 1-{MAX_DIM}", i + 1, row["dim"]));
             }
             row.insert("extra".into(), Value::Object(extra));
             Ok(Value::Object(row))
@@ -88,11 +94,13 @@ fn value(f: &Frame) -> Value {
     }
 }
 
-/// VINDEX.INFO's map as an object: each key once, and its core fields
-/// present with their types and in range - dim a positive integer, count a
-/// non-negative one, kind, backend and persistence text.
+/// VINDEX.INFO's map as an object: each key once, and its core fields checked
+/// on the wire before anything is converted - dim an integer 1-MAX_DIM, count
+/// a non-negative integer, kind, backend and persistence non-empty text in
+/// UTF-8 (an error frame is not text).
 fn info(m: &[(Frame, Frame)]) -> Result<Value, String> {
     let mut out = Map::new();
+    let mut core: std::collections::BTreeMap<String, &Frame> = std::collections::BTreeMap::new();
     for (k, v) in m {
         let key = match k {
             Frame::Simple(s) => s.clone(),
@@ -102,17 +110,24 @@ fn info(m: &[(Frame, Frame)]) -> Result<Value, String> {
         if out.insert(key.clone(), value(v)).is_some() {
             return Err(format!("{} given twice", crate::output::cell(&key)));
         }
+        core.insert(key, v);
     }
-    let int = |k: &str| out.get(k).and_then(Value::as_i64).ok_or_else(|| format!("no {k} as an integer"));
-    if int("dim")? <= 0 {
-        return Err("dim is not positive".to_owned());
+    match core.get("dim") {
+        Some(Frame::Integer(d)) if u64::try_from(*d).is_ok_and(|d| (1..=MAX_DIM).contains(&d)) => {}
+        _ => return Err(format!("no dim as an integer 1-{MAX_DIM}")),
     }
-    if int("count")? < 0 {
-        return Err("count is negative".to_owned());
+    match core.get("count") {
+        Some(Frame::Integer(c)) if *c >= 0 => {}
+        _ => return Err("no count as a non-negative integer".to_owned()),
     }
     for k in ["kind", "backend", "persistence"] {
-        if out.get(k).is_none_or(|v| v.as_str().is_none_or(str::is_empty)) {
-            return Err(format!("no {k} as text"));
+        let text = match core.get(k) {
+            Some(Frame::Simple(s)) => Some(s.as_str()),
+            Some(Frame::Bulk(b)) => std::str::from_utf8(b).ok(),
+            _ => None,
+        };
+        if text.is_none_or(str::is_empty) {
+            return Err(format!("no {k} as UTF-8 text"));
         }
     }
     Ok(Value::Object(out))
@@ -155,4 +170,69 @@ pub fn render_info(name: &str, info: &Value) -> String {
         }
     }
     out
+}
+
+/// What `index create` asks for. `kind` is sent as given, or left to the
+/// server; `persistence` is always sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Create {
+    pub name: String,
+    pub dim: u64,
+    pub kind: Option<String>,
+    pub backend: String,
+    pub persistence: String,
+    pub l: Option<u64>,
+    pub if_not_exists: bool,
+}
+
+impl Create {
+    fn args(&self) -> Vec<String> {
+        let mut a = vec!["SKEG.VINDEX.CREATE".to_owned(), self.name.clone(), self.dim.to_string()];
+        if let Some(k) = &self.kind {
+            a.extend(["KIND".to_owned(), k.clone()]);
+        }
+        a.extend(["BACKEND".to_owned(), self.backend.clone(), "PERSISTENCE".to_owned(), self.persistence.clone()]);
+        if let Some(l) = self.l {
+            a.extend(["L".to_owned(), l.to_string()]);
+        }
+        if self.if_not_exists {
+            a.push("IFNOTEXISTS".to_owned());
+        }
+        a
+    }
+}
+
+/// What a create came to: the parameters the server kept, or why they could
+/// not be read back. The index exists either way.
+pub struct Created {
+    pub effective: Result<Value, CliError>,
+}
+
+/// Create `c`: sent once, confirmed only by `+OK`; then its parameters read
+/// back from INFO.
+///
+/// # Errors
+///
+/// The create refused (rejected), its outcome unknown, the session failing.
+pub fn create(s: &mut Session, c: &Create) -> Result<Created, CliError> {
+    let args = c.args();
+    let refs: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
+    s.mutate(&refs, &crate::session::ack_ok).map_err(|e| match e.write_outcome {
+        Some(crate::error::WriteOutcome::Rejected) => CliError { code: if crate::status::refused(&e.message) { ErrorCode::Denied } else { ErrorCode::Operational }, ..e },
+        _ => e,
+    })?;
+    Ok(Created { effective: describe(s, &c.name) })
+}
+
+/// Drop `name`: sent once, confirmed only by `+OK`, never sent again.
+///
+/// # Errors
+///
+/// The drop refused (an absent index among them), its outcome unknown (exit
+/// 6: check with `index list`), the session failing.
+pub fn drop_index(s: &mut Session, name: &str) -> Result<(), CliError> {
+    s.mutate(&[b"SKEG.VINDEX.DROP".as_slice(), name.as_bytes()], &crate::session::ack_ok).map(|_| ()).map_err(|e| match e.write_outcome {
+        Some(crate::error::WriteOutcome::Unknown) => CliError { message: format!("{}; the drop's outcome is unknown and it was not sent again: check with 'index list'", e.message), ..e },
+        _ => e,
+    })
 }

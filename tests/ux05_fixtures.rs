@@ -289,3 +289,40 @@ fn the_normalizer_keeps_what_matters() {
     assert_eq!(shape_in("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(1))), shape_in("SKEG.VINDEX.INFO", &map("created_at", Frame::Integer(2))));
     assert!(shape_in("SKEG.WHOAMI", &bulk(&format!("tenant={acme} mode=x"))).to_string().contains("<tenant:acme>"));
 }
+
+/// The index commands from the binary against the named server: create with
+/// its parameters read back, describe, list, drop, and a second drop absent.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn index_commands_against_the_named_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, store) = (dir.path().join("data"), dir.path().join("auth.kdb"));
+    let (root, alice) = (password(dir.path(), "root"), password(dir.path(), "alice"));
+    let s = store.to_str().unwrap();
+    for args in [
+        vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", root.to_str().unwrap()],
+        vec!["auth", "user", "create", "--store", s, "--user", "alice", "--tenant", "acme", "--password-file", alice.to_str().unwrap()],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(&args).args(CHEAP).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (g, addr) = start(&data, &["--tenant-auth", s, "--tenant-strict", "--admin-tenant", "ops"]);
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
+        c.arg("index").args(args).args(["--addr", &addr, "--user", "alice", "--password-file", alice.to_str().unwrap(), "--client-config", "/nonexistent/skeg-ux05/client.json", "--json"]);
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let o = run(&["create", "idx", "--dim", "8", "--kind", "tq2", "--backend", "disk"]);
+    assert_eq!(o.status.code(), Some(0), "create: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((j["data"]["verified"].as_bool(), j["data"]["effective"]["dim"].as_u64(), j["data"]["effective"]["kind"].as_str()), (Some(true), Some(8), Some("tq2")), "{j}");
+    let o = run(&["describe", "idx"]);
+    assert_eq!(o.status.code(), Some(0), "describe: {}", String::from_utf8_lossy(&o.stderr));
+    let o = run(&["list"]);
+    assert_eq!(o.status.code(), Some(0), "list: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["data"]["indexes"][0]["name"], "idx", "{j}");
+    assert_eq!(run(&["drop", "idx", "--yes"]).status.code(), Some(0));
+    assert_eq!(run(&["drop", "idx", "--yes"]).status.code(), Some(1), "a second drop was not an absent index");
+    stop(g);
+}
