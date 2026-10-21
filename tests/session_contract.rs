@@ -391,3 +391,26 @@ fn a_write_cut_short_ends_the_session() {
     drop(session);
     t.join().unwrap();
 }
+
+/// A batch's answer keeps apart what was applied, what was refused and what
+/// is not durable: refused only when every item was, not durable when all
+/// applied and some are not durable, partial when some were refused.
+#[test]
+fn a_batch_answer_keeps_applied_refused_and_durability_apart() {
+    use skeg_resp3::Frame;
+    let ok = || Frame::Simple("OK".into());
+    let nd = || Frame::Error("NOTDURABLE fsync failed".into());
+    let err = || Frame::Error("ERR wrong kind".into());
+    let judge = |items: Vec<Frame>| ack_batch(items.len(), ack_ok)(&Frame::Array(items));
+    assert!(matches!(judge(vec![nd(), nd()]), Ack::NotDurable(_)), "all not durable: {:?}", judge(vec![nd(), nd()]));
+    match judge(vec![ok(), nd()]) {
+        Ack::NotDurable(m) => assert!(!m.contains("not applied"), "{m}"),
+        other => panic!("applied, one not durable: {other:?}"),
+    }
+    assert!(matches!(judge(vec![err(), err()]), Ack::Rejected(_)));
+    assert_eq!(judge(vec![ok(), ok()]), Ack::Confirmed);
+    match judge(vec![ok(), err(), nd()]) {
+        Ack::Partial(m) => assert!(m.contains("1 of 3 not applied") && m.contains("1 of 3 applied but not durable"), "{m}"),
+        other => panic!("mixed: {other:?}"),
+    }
+}
