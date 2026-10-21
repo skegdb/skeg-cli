@@ -17,6 +17,7 @@ pub mod build;
 pub mod dispatch;
 pub mod doctor;
 pub mod error;
+pub mod index;
 pub mod inspect;
 pub mod output;
 pub mod profile;

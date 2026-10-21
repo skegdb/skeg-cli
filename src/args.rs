@@ -25,6 +25,7 @@ COMMANDS:
     profile    Manage the client's connection profiles.
     status     Whether a server answers, who it says it is, and what this login may read.
     doctor     Read-only checks of the client's setup and of the server's answers.
+    index      List and describe the indexes this login can see.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -831,3 +832,18 @@ pub fn take_doctor(args: &[String]) -> Result<(bool, Option<PathBuf>, Vec<String
     }
     Ok((local, output, rest))
 }
+
+pub const INDEX_USAGE: &str = "skeg-cli index - the indexes this login can see
+
+USAGE:
+    skeg-cli index list [--json] [connection flags]
+    skeg-cli index describe NAME [--json] [connection flags]
+
+Connection flags: --profile NAME, --addr IP:PORT, --user USER, --password-file FILE,
+--connect-timeout MS, --timeout MS, --client-config FILE, --no-input.
+
+`list` reads SKEG.VINDEX.LIST into rows (name, dim, kind, backend, counts; any
+other field under extra); `describe` gives SKEG.VINDEX.INFO's fields. An answer
+that cannot be read is an error, never an empty list. Exit 0; 5 when the server
+refuses this login; 1 for an absent index or an unreadable answer; 2 for a usage error.
+";

@@ -45,6 +45,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
     {
         return run_doctor(&a[1..], &|k| std::env::var_os(k));
     }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("index")
+    {
+        return run_index(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -402,5 +407,66 @@ fn run_doctor(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExi
     match w(&text) {
         Ok(()) => CliExit { code: if all_ok { 0 } else { ErrorCode::Partial as u8 } },
         Err(_) => CliExit { code: 1 },
+    }
+}
+
+/// The session a client command runs over: its connection resolved, its
+/// credentials read before connecting.
+fn client_session(c: &args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(crate::profile::Effective, crate::session::Session), crate::error::CliError> {
+    let file = match c.client_config.clone().or_else(|| crate::profile::default_path(env)) {
+        Some(path) => crate::profile::load(&path)?,
+        None => crate::profile::Profiles { schema_version: 1, ..Default::default() },
+    };
+    let e = crate::profile::resolve(&c.flags, env, &file)?;
+    let login = crate::session::credentials(&e, c.no_input, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
+    let session = crate::session::Session::open(&crate::session::Target::from_effective(&e)?, login.as_ref())?;
+    Ok((e, session))
+}
+
+/// `index list|describe NAME`.
+fn run_index(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let verb = args.first().map(String::as_str);
+    let command = format!("index {}", verb.unwrap_or(""));
+    let c = match verb {
+        None | Some("-h" | "--help") => return w(args::INDEX_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Some("list" | "describe") => match args::parse_client(&args[1..], args::INDEX_USAGE) {
+            Ok(Some(c)) => c,
+            Ok(None) => return w(args::INDEX_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+            Err(m) => return new_failure(args, &command, &usage(m)),
+        },
+        Some(other) => return new_failure(args, &command, &usage(format!("unknown index command '{other}'\n\n{}", args::INDEX_USAGE))),
+    };
+    let name = match (verb, c.operands.as_slice()) {
+        (Some("list"), []) => None,
+        (Some("describe"), [n]) => Some(n.clone()),
+        _ => return new_failure(args, &command, &usage(format!("'{command}' takes {}", if verb == Some("list") { "no operand" } else { "one index name" }))),
+    };
+    let run = || -> Result<String, CliError> {
+        let (e, mut s) = client_session(&c, env)?;
+        let target = e.addr.value.clone();
+        Ok(match &name {
+            None => {
+                let rows = crate::index::list(&mut s)?;
+                if c.json {
+                    format!("{}\n", crate::output::envelope(&command, target.as_deref(), "ok", serde_json::json!({"indexes": rows}), &[]))
+                } else {
+                    crate::index::render_list(&rows)
+                }
+            }
+            Some(n) => {
+                let info = crate::index::describe(&mut s, n)?;
+                if c.json {
+                    format!("{}\n", crate::output::envelope(&command, target.as_deref(), "ok", serde_json::json!({"index": n, "info": info}), &[]))
+                } else {
+                    crate::index::render_info(n, &info)
+                }
+            }
+        })
+    };
+    match run() {
+        Ok(text) => w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(e) => new_failure(args, &command, &e),
     }
 }

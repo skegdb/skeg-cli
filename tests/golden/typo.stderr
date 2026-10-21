@@ -14,6 +14,7 @@ COMMANDS:
     profile    Manage the client's connection profiles.
     status     Whether a server answers, who it says it is, and what this login may read.
     doctor     Read-only checks of the client's setup and of the server's answers.
+    index      List and describe the indexes this login can see.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
