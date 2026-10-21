@@ -684,14 +684,31 @@ fn run_quota(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit
             Ok(set) => {
                 let verified = set.observed.is_ok();
                 let observed = set.observed.as_ref().map_or(serde_json::Value::Null, |l| limits_json(*l));
-                let mut data = serde_json::json!({"tenant": tenant, "requested": limits_json((v, d)), "observed": observed, "durable": set.durable, "verified": verified});
+                // Read back is one fact, matching what was asked for another:
+                // a difference is named, the set is not sent again, and
+                // nothing is guessed about why.
+                let mut differs = serde_json::Map::new();
+                if let Ok((ov, od)) = &set.observed {
+                    for (k, asked, seen) in [("max_vectors", v, *ov), ("max_disk_bytes", d, *od)] {
+                        if asked != seen {
+                            differs.insert(k.to_owned(), serde_json::json!({"requested": asked.json(), "observed": seen.json()}));
+                        }
+                    }
+                }
+                let matches = verified.then_some(differs.is_empty());
+                let mut data = serde_json::json!({"tenant": tenant, "requested": limits_json((v, d)), "observed": observed, "durable": set.durable, "verified": verified, "matches_requested": matches});
+                if !differs.is_empty() {
+                    data["differs"] = serde_json::Value::Object(differs);
+                }
                 if let Err(err) = &set.observed {
                     data["read_back_error"] = serde_json::json!(err.message);
                 }
-                let outcome = match (set.durable, verified) {
-                    (true, true) => "ok",
-                    (_, false) => "applied_unverified",
-                    (false, true) => "applied_not_durable",
+                let outcome = match (set.durable, verified, matches == Some(true)) {
+                    (_, false, _) => "applied_unverified",
+                    (true, true, true) => "ok",
+                    (true, true, false) => "applied_differs",
+                    (false, true, true) => "applied_not_durable",
+                    (false, true, false) => "applied_not_durable_differs",
                 };
                 (data, outcome, if outcome == "ok" { 0 } else { ErrorCode::Partial as u8 })
             }
@@ -712,6 +729,9 @@ fn run_quota(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit
         }
         if data["durable"] == false {
             t += "note: applied, not durable yet (NOTDURABLE)\n";
+        }
+        if data["matches_requested"] == false {
+            t += "note: the limits read back are not the limits asked for; the set was not sent again\n";
         }
         t
     };
