@@ -30,7 +30,8 @@ pub fn status(e: &Effective, login: Option<&Login>) -> Result<serde_json::Value,
     let stats = match session.read(&[b"SKEG.STATS".as_slice()])? {
         Frame::Error(m) if refused(&m) => serde_json::json!({"status": "unavailable", "reason": "permission_denied"}),
         Frame::Error(m) => serde_json::json!({"status": "unavailable", "reason": "error", "message": m}),
-        _ => serde_json::json!({"status": "available"}),
+        f if figures(&f) => serde_json::json!({"status": "available"}),
+        f => serde_json::json!({"status": "unavailable", "reason": "invalid_response", "message": format!("SKEG.STATS answered {}", answer_kind(&f))}),
     };
     let field = |k: &str| crate::resp::field(&hello, k).map(crate::resp::text);
     let auth_required = crate::resp::field(&hello, "skeg")
@@ -44,6 +45,34 @@ pub fn status(e: &Effective, login: Option<&Login>) -> Result<serde_json::Value,
         "auth": {"required": auth_required, "authenticated": login.is_some(), "user": login.map(|l| l.user.clone())},
         "stats": stats,
     }))
+}
+
+/// Whether `f` is the operator's figures: a text whose first line names
+/// them (`cache_bytes=… evictions=… n_keys=… budget=…`).
+fn figures(f: &Frame) -> bool {
+    let text = match f {
+        Frame::Bulk(b) => std::str::from_utf8(b).ok(),
+        Frame::Simple(s) => Some(s.as_str()),
+        _ => None,
+    };
+    text.and_then(|t| t.lines().next()).is_some_and(|first| {
+        let keys: Vec<&str> = first.split_whitespace().filter_map(|kv| kv.split_once('=').map(|(k, _)| k)).collect();
+        ["cache_bytes", "evictions", "n_keys", "budget"].iter().all(|k| keys.contains(k))
+    })
+}
+
+/// What kind of frame an unexpected answer was, without its content.
+fn answer_kind(f: &Frame) -> &'static str {
+    match f {
+        Frame::Simple(_) => "a simple string",
+        Frame::Bulk(_) => "a bulk string",
+        Frame::Integer(_) => "an integer",
+        Frame::Null => "a null",
+        Frame::Array(_) => "an array",
+        Frame::Map(_) => "a map",
+        Frame::Push(_) => "a push",
+        _ => "another frame",
+    }
 }
 
 /// A refusal of the operator's figures, as the server words it.
@@ -66,6 +95,7 @@ pub fn render(d: &serde_json::Value) -> String {
     out += &match (d["stats"]["status"].as_str(), d["stats"]["reason"].as_str()) {
         (Some("available"), _) => "stats: available\n".to_owned(),
         (_, Some("permission_denied")) => "stats: unavailable (permission denied for this login)\n".to_owned(),
+        (_, Some("invalid_response")) => "stats: unavailable (the server's answer is not the figures)\n".to_owned(),
         (_, r) => format!("stats: unavailable ({})\n", cell(r.unwrap_or("error"))),
     };
     out
