@@ -215,3 +215,21 @@ fn a_closed_reader_ends_the_polling() {
     };
     assert_eq!(status.code(), Some(0));
 }
+
+/// The last sample ends the watch: no interval is waited after it, while
+/// the samples before it keep theirs.
+#[test]
+fn the_last_sample_ends_the_watch_without_a_wait() {
+    let (addr, _) = server(|_| OnPing::Answer, FIGURES);
+    let start = Instant::now();
+    let o = watch(&addr, &["--interval", "5000", "--count", "1", "--json"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(start.elapsed() < Duration::from_secs(2), "count 1 waited {:?}", start.elapsed());
+    assert_eq!(records(&o.stdout).len(), 2);
+    let start = Instant::now();
+    let o = watch(&addr, &["--interval", "800", "--count", "2", "--json"]).output().unwrap();
+    let took = start.elapsed();
+    assert_eq!(o.status.code(), Some(0));
+    assert!(took >= Duration::from_millis(800), "count 2 did not keep its interval: {took:?}");
+    assert!(took < Duration::from_millis(1500), "count 2 waited after its last sample: {took:?}");
+}
