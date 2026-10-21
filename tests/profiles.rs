@@ -279,3 +279,57 @@ fn json_failures_are_structured() {
         assert!(e["error"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{why}: {e}");
     }
 }
+
+fn one_user(len: usize) -> skeg_cli::profile::Profiles {
+    let p = skeg_cli::profile::Profile {
+        addr: "10.0.0.5:1".into(),
+        protocol: "resp3".into(),
+        user: Some("u".repeat(len)),
+        password_file: None,
+        connect_timeout_ms: None,
+        timeout_ms: None,
+    };
+    skeg_cli::profile::Profiles { schema_version: 1, default: None, profiles: [("a".to_owned(), p)].into() }
+}
+
+/// The writer holds the reader's bound: a file of exactly the limit is
+/// written and read back, one byte more is refused before anything is
+/// written, the previous file left as it was.
+#[test]
+fn the_writer_keeps_the_reader_s_bound_to_the_byte() {
+    use skeg_cli::profile::{MAX_BYTES, load, update};
+    let f = Fx::new();
+    let empty = serde_json::to_vec_pretty(&one_user(0)).unwrap().len() + 1;
+    for (target, written) in [(MAX_BYTES, true), (MAX_BYTES + 1, false)] {
+        profile_file(&f, ONE);
+        let before = std::fs::read(f.file()).unwrap();
+        let r = update(&f.file(), |p| {
+            *p = one_user(target - empty);
+            Ok(())
+        });
+        if written {
+            r.unwrap_or_else(|e| panic!("{target} bytes: {}", e.message));
+            assert_eq!(std::fs::metadata(f.file()).unwrap().len() as usize, target);
+            assert_eq!(load(&f.file()).unwrap(), one_user(target - empty), "the file the writer wrote was not read back");
+        } else {
+            let e = r.expect_err("a file past the bound was written");
+            assert!(e.message.contains(&MAX_BYTES.to_string()), "{}", e.message);
+            assert_eq!(std::fs::read(f.file()).unwrap(), before, "a refused update changed the file");
+        }
+    }
+}
+
+/// A compact file under the bound whose pretty rewrite would pass it: the
+/// update is refused and the file stays compact.
+#[test]
+fn a_rewrite_past_the_bound_leaves_the_file() {
+    let f = Fx::new();
+    let users: Vec<String> = (0..256).map(|i| format!(r#""p{i}":{{"addr":"10.0.0.5:1","protocol":"resp3","user":"{}"}}"#, "u".repeat(4020))).collect();
+    let compact = format!(r#"{{"schema_version":1,"default":null,"profiles":{{{}}}}}"#, users.join(","));
+    assert!(compact.len() <= skeg_cli::profile::MAX_BYTES, "{}", compact.len());
+    profile_file(&f, &compact);
+    assert_eq!(f.run(&["list"]).status.code(), Some(0), "the compact file is read");
+    let o = f.run(&["use", "p0"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert_eq!(std::fs::read_to_string(f.file()).unwrap(), compact);
+}
