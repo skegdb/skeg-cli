@@ -377,3 +377,43 @@ fn quota_commands_against_the_named_binary() {
     assert_eq!(run("root", &root, &["show", "nobody"]).status.code(), Some(1));
     stop(g);
 }
+
+/// tenant from the binary against the named server: erase keeps the login,
+/// delete removes it, a second delete finds nothing left to remove.
+#[test]
+#[ignore = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>"]
+fn tenant_commands_against_the_named_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, store) = (dir.path().join("data"), dir.path().join("auth.kdb"));
+    let (root, alice) = (password(dir.path(), "root"), password(dir.path(), "alice"));
+    let s = store.to_str().unwrap();
+    for args in [
+        vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", root.to_str().unwrap()],
+        vec!["auth", "user", "create", "--store", s, "--user", "alice", "--tenant", "acme", "--password-file", alice.to_str().unwrap()],
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(&args).args(CHEAP).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let (g, addr) = start(&data, &["--tenant-auth", s, "--tenant-strict", "--admin-tenant", "ops"]);
+    let mut a = conn(&addr, Some(("alice", &alice)));
+    assert!(matches!(a.call(&["SKEG.VINDEX.CREATE", "idx", "8", "BACKEND", "disk", "PERSISTENCE", "durable"]).unwrap(), Frame::Simple(_)));
+    drop(a);
+    let run = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
+        c.arg("tenant").args(args).args(["--yes", "--addr", &addr, "--user", "root", "--password-file", root.to_str().unwrap(), "--client-config", "/nonexistent/skeg-ux05/client.json", "--json"]);
+        c.stdin(Stdio::null()).output().unwrap()
+    };
+    let o = run(&["erase", "acme"]);
+    assert_eq!(o.status.code(), Some(0), "erase: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(j["data"]["vindex_shard_drops"].as_u64().is_some_and(|n| n >= 1), "{j}");
+    let o = run(&["delete", "acme"]);
+    assert_eq!(o.status.code(), Some(0), "delete: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["data"]["logins_removed"].as_u64(), Some(1), "{j}");
+    let o = run(&["delete", "acme"]);
+    assert_eq!(o.status.code(), Some(0), "a second delete: {}", String::from_utf8_lossy(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["data"]["logins_removed"].as_u64(), Some(0), "{j}");
+    stop(g);
+}

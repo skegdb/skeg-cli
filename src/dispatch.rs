@@ -55,6 +55,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
     {
         return run_quota(&a[1..], &|k| std::env::var_os(k));
     }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("tenant")
+    {
+        return run_tenant(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -585,24 +590,14 @@ fn run_index_write(args: &[String], command: &str, create: bool, c: &args::Clien
         Ok(e) => e,
         Err(e) => return fail(e),
     };
-    if !iw.yes {
-        if c.no_input {
-            return fail(usage("'index drop' with --no-input needs --yes: no confirmation is asked".to_owned()));
-        }
-        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-            return fail(usage("'index drop' needs --yes when no terminal can confirm it".to_owned()));
-        }
-        let question = format!(
-            "drop index {} on {} (profile {}), with all its data?",
-            crate::output::cell(name),
-            crate::output::cell(effective.addr.value.as_deref().unwrap_or("-")),
-            crate::output::cell(effective.profile.as_deref().unwrap_or("-"))
-        );
-        match confirm(&question) {
-            Ok(true) => {}
-            Ok(false) => return fail(CliError { code: ErrorCode::Operational, message: "not confirmed: nothing was sent".to_owned(), write_outcome: Some(crate::error::WriteOutcome::NotSent) }),
-            Err(e) => return fail(e),
-        }
+    let question = format!(
+        "drop index {} on {} (profile {}), with all its data?",
+        crate::output::cell(name),
+        crate::output::cell(effective.addr.value.as_deref().unwrap_or("-")),
+        crate::output::cell(effective.profile.as_deref().unwrap_or("-"))
+    );
+    if let Err(e) = confirmed(c, iw.yes, command, &question) {
+        return fail(e);
     }
     // The target asked about is the target sent to: resolved once, above.
     let e = effective;
@@ -736,4 +731,80 @@ fn run_quota(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit
         t
     };
     w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code })
+}
+
+/// A destructive command's confirmation, before anything is connected: --yes,
+/// or a yes on the terminal; --no-input or no terminal without --yes refused.
+fn confirmed(c: &args::ClientArgs, yes: bool, command: &str, question: &str) -> Result<(), crate::error::CliError> {
+    use crate::error::{CliError, ErrorCode};
+    if yes {
+        return Ok(());
+    }
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    if c.no_input {
+        return Err(usage(format!("'{command}' with --no-input needs --yes: no confirmation is asked")));
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Err(usage(format!("'{command}' needs --yes when no terminal can confirm it")));
+    }
+    if confirm(question)? {
+        Ok(())
+    } else {
+        Err(CliError { code: ErrorCode::Operational, message: "not confirmed: nothing was sent".to_owned(), write_outcome: Some(crate::error::WriteOutcome::NotSent) })
+    }
+}
+
+/// `tenant erase|delete TENANT [--yes]`.
+fn run_tenant(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let verb = args.first().map(String::as_str);
+    let command = format!("tenant {}", verb.unwrap_or(""));
+    let fail = |e: CliError| new_failure(args, &command, &e);
+    let delete = match verb {
+        None | Some("-h" | "--help") => return w(args::TENANT_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Some("erase") => false,
+        Some("delete") => true,
+        Some(other) => return fail(usage(format!("unknown tenant command '{other}'\n\n{}", args::TENANT_USAGE))),
+    };
+    let mut yes = false;
+    let mut rest = Vec::new();
+    for a in &args[1..] {
+        if a == "--yes" {
+            if std::mem::replace(&mut yes, true) {
+                return fail(usage("'--yes' is given twice".to_owned()));
+            }
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    let c = match args::parse_client(&rest, args::TENANT_USAGE) {
+        Ok(Some(c)) => c,
+        Ok(None) => return w(args::TENANT_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(m) => return fail(usage(m)),
+    };
+    let [tenant] = c.operands.as_slice() else { return fail(usage(format!("'{command}' takes one tenant name"))) };
+    let e = match resolve_client(&c, env) {
+        Ok(e) => e,
+        Err(e) => return fail(e),
+    };
+    let question = crate::tenants::question(delete, tenant, e.addr.value.as_deref().unwrap_or("-"), e.profile.as_deref().unwrap_or("-"));
+    if let Err(err) = confirmed(&c, yes, &command, &question) {
+        return fail(err);
+    }
+    // The target asked about is the target sent to: resolved once, above.
+    let mut s = match session_for(&e, &c) {
+        Ok(s) => s,
+        Err(e) => return fail(e),
+    };
+    let data = match crate::tenants::run(&mut s, delete, tenant) {
+        Ok(d) => d,
+        Err(e) => return fail(e),
+    };
+    let text = if c.json {
+        format!("{}\n", crate::output::envelope(&command, e.addr.value.as_deref(), "ok", data, &[]))
+    } else {
+        crate::tenants::render(delete, &data)
+    };
+    w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 })
 }

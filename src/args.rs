@@ -27,6 +27,7 @@ COMMANDS:
     doctor     Read-only checks of the client's setup and of the server's answers.
     index      List, describe, create and drop the indexes this login can see.
     quota      Show and set a tenant's limits (the server's admin).
+    tenant     Erase a tenant's data, or delete the tenant (the server's admin).
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -929,4 +930,25 @@ could not be read back; 5 when the server refuses this login; 6 when the
 answer to a set was lost (it is not sent again: check with `quota show`); 1 for
 an unknown tenant, a refusal (serve mode among them) or an unreadable answer;
 2 for a usage error.
+";
+
+pub const TENANT_USAGE: &str = "skeg-cli tenant - erase or delete a tenant, as the server's admin
+
+USAGE:
+    skeg-cli tenant erase TENANT [--yes] [--json] [connection flags]
+    skeg-cli tenant delete TENANT [--yes] [--json] [connection flags]
+
+erase removes the tenant's indexes and keys; its logins stay and are not
+revoked, so a writer may add data again. delete is the offboarding: the
+tenant's logins are revoked, its running commands drained (up to 30 s), its
+data erased; run it again to finish one that stopped part way.
+
+Both ask on the terminal first, or need --yes (--no-input without --yes is
+refused before connecting). The figures are the server's:
+vindex_shard_drops counts the index instances dropped on each shard (an index
+on eight shards counts eight), keys_erased the keys the sweep removed.
+
+Exit 0; 3 when it stopped part way (run it again); 5 when the server refuses
+this login; 6 when its answer was lost or unreadable (not sent again); 1 for a
+refusal before anything was applied; 2 for a usage error.
 ";
