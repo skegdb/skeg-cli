@@ -13,6 +13,7 @@ COMMANDS:
     backup     Create, verify or restore a bundle of a stopped store.
     profile    Manage the client's connection profiles.
     status     Whether a server answers, who it says it is, and what this login may read.
+    doctor     Read-only checks of the client's setup and of the server's answers.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.

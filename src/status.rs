@@ -54,7 +54,7 @@ fn sample(session: &mut Session, login: Option<&Login>) -> Result<serde_json::Va
 
 /// Whether `f` is the operator's figures: a text whose first line names
 /// them (`cache_bytes=… evictions=… n_keys=… budget=…`).
-fn figures(f: &Frame) -> bool {
+pub(crate) fn figures(f: &Frame) -> bool {
     let text = match f {
         Frame::Bulk(b) => std::str::from_utf8(b).ok(),
         Frame::Simple(s) => Some(s.as_str()),
@@ -81,7 +81,7 @@ fn answer_kind(f: &Frame) -> &'static str {
 }
 
 /// A refusal of the operator's figures, as the server words it.
-fn refused(m: &str) -> bool {
+pub(crate) fn refused(m: &str) -> bool {
     m.starts_with("ERR admin privileges required") || m.starts_with("NOAUTH") || m.starts_with("NOPERM")
 }
 

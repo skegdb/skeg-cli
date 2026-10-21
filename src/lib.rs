@@ -15,6 +15,7 @@ pub mod auth;
 pub mod backup;
 pub mod build;
 pub mod dispatch;
+pub mod doctor;
 pub mod error;
 pub mod inspect;
 pub mod output;

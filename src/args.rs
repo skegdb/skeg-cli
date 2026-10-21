@@ -24,6 +24,7 @@ COMMANDS:
     backup     Create, verify or restore a bundle of a stopped store.
     profile    Manage the client's connection profiles.
     status     Whether a server answers, who it says it is, and what this login may read.
+    doctor     Read-only checks of the client's setup and of the server's answers.
 
 GLOBAL OPTIONS:
     -h, --help     Print this help.
@@ -792,4 +793,41 @@ pub fn take_watch(args: &[String]) -> Result<(Option<Watch>, Vec<String>), Strin
     }
     let w = watch.then(|| Watch { interval: std::time::Duration::from_millis(interval.unwrap_or(1000)), count });
     Ok((w, rest))
+}
+
+pub const DOCTOR_USAGE: &str = "skeg-cli doctor - read-only checks of the client and the server
+
+USAGE:
+    skeg-cli doctor [--json] [--output FILE] [--local] [--profile NAME] [--addr IP:PORT]
+                    [--user USER] [--password-file FILE] [--connect-timeout MS]
+                    [--timeout MS] [--client-config FILE]
+
+Sections: client (profiles file, resolved connection, password file by its
+metadata), connection, server (its version), authorization (the operator's
+figures), and with --local, prerequisites on this machine. Each is ok, a
+problem, or unavailable with its reason; one that could not be checked is
+never ok. Reads none of the data, prompts for nothing, repairs nothing, sends
+nothing anywhere. --output FILE writes the JSON report to a new owner-only
+file, never over an existing one. Exit 0 when every section is ok, 3 when one
+is not, 2 for a usage error.
+";
+
+/// `--local` and `--output FILE` taken out of a doctor command's arguments.
+///
+/// # Errors
+///
+/// A flag given twice, or `--output` without a value.
+pub fn take_doctor(args: &[String]) -> Result<(bool, Option<PathBuf>, Vec<String>), String> {
+    let (mut local, mut output, mut rest) = (false, None, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--local" if local => return Err("'--local' is given twice".to_owned()),
+            "--local" => local = true,
+            "--output" if output.is_some() => return Err("'--output' is given twice".to_owned()),
+            "--output" => output = Some(PathBuf::from(it.next().ok_or("missing value for '--output'")?)),
+            _ => rest.push(a.clone()),
+        }
+    }
+    Ok((local, output, rest))
 }

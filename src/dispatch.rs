@@ -40,6 +40,11 @@ pub fn dispatch(args: &[OsString]) -> CliExit {
     {
         return run_status(&a[1..], &|k| std::env::var_os(k));
     }
+    if let Ok(a) = &args
+        && a.first().map(String::as_str) == Some("doctor")
+    {
+        return run_doctor(&a[1..], &|k| std::env::var_os(k));
+    }
     match args.and_then(|a| run(&a)) {
         Ok(()) => CliExit { code: 0 },
         Err(e) => {
@@ -362,4 +367,40 @@ fn interrupted() -> &'static std::sync::atomic::AtomicBool {
     // SAFETY: the handler only stores to an atomic, which is signal-safe.
     unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
     &STOP
+}
+
+/// `doctor`: exit 0 when every section is ok, 3 when one is not.
+fn run_doctor(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
+    use crate::error::{CliError, ErrorCode};
+    let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let (local, output, rest) = match args::take_doctor(args) {
+        Ok(t) => t,
+        Err(m) => return new_failure(args, "doctor", &usage(m)),
+    };
+    let c = match args::parse_client(&rest, args::DOCTOR_USAGE) {
+        Ok(Some(c)) if c.operands.is_empty() => c,
+        Ok(Some(c)) => return new_failure(args, "doctor", &usage(format!("'doctor' takes no operand ({:?})", c.operands[0]))),
+        Ok(None) => return w(args::DOCTOR_USAGE).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
+        Err(m) => return new_failure(args, "doctor", &usage(m)),
+    };
+    if let Some(o) = &output
+        && std::fs::symlink_metadata(o).is_ok()
+    {
+        return new_failure(args, "doctor", &usage(format!("{} exists: the report is never written over a file", o.display())));
+    }
+    let profiles = c.client_config.clone().or_else(|| crate::profile::default_path(env));
+    let (data, all_ok) = crate::doctor::doctor(profiles.as_deref(), &c.flags, env, local);
+    let target = data["sections"]["client"]["details"]["addr"]["value"].as_str().map(str::to_owned);
+    let report = format!("{}\n", crate::output::envelope("doctor", target.as_deref(), if all_ok { "ok" } else { "problems" }, data.clone(), &[]));
+    if let Some(o) = &output
+        && let Err(e) = crate::doctor::write_report(o, &report)
+    {
+        let code = if e.kind() == std::io::ErrorKind::AlreadyExists { ErrorCode::Usage } else { ErrorCode::Operational };
+        return new_failure(args, "doctor", &CliError { code, message: format!("{}: {e}", o.display()), write_outcome: None });
+    }
+    let text = if c.json { report } else { crate::doctor::render(&data) };
+    match w(&text) {
+        Ok(()) => CliExit { code: if all_ok { 0 } else { ErrorCode::Partial as u8 } },
+        Err(_) => CliExit { code: 1 },
+    }
 }
