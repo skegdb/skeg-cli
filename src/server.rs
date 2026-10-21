@@ -17,6 +17,8 @@ pub const SERVER_SERIES: &str = "0.8.";
 
 const START_DEADLINE: Duration = Duration::from_secs(120);
 const STOP_DEADLINE: Duration = Duration::from_secs(120);
+/// How long a killed process group has to be gone.
+const GROUP_DRAIN: Duration = Duration::from_secs(5);
 const STDERR_TAIL: usize = 40;
 
 /// How to start the server: its binary, and whether it may write.
@@ -32,6 +34,8 @@ impl Default for ServerSpec {
     }
 }
 
+/// The server process and everything it starts, in a process group of its
+/// own: killed, reaped and confirmed gone however the CLI's use of it ends.
 pub struct Server {
     child: Option<Child>,
     addr: String,
@@ -52,6 +56,13 @@ impl Server {
     /// The binary cannot be started, exits, does not announce its address in
     /// time, or is not a 0.8 server. The error carries the end of its stderr.
     pub fn start(spec: &ServerSpec, data_dir: &Path, read_only: bool) -> io::Result<Self> {
+        Self::start_within(spec, data_dir, read_only, START_DEADLINE)
+    }
+
+    /// [`Server::start`], everything from the spawn to the `HELLO 3` answer
+    /// within `limit`.
+    fn start_within(spec: &ServerSpec, data_dir: &Path, read_only: bool, limit: Duration) -> io::Result<Self> {
+        let deadline = Instant::now() + limit;
         let mut cmd = Command::new(&spec.bin);
         cmd.arg("--data-dir")
             .arg(data_dir)
@@ -94,7 +105,6 @@ impl Server {
         }
 
         let mut server = Self { child: Some(child), addr: String::new(), version: String::new(), stderr };
-        let deadline = Instant::now() + START_DEADLINE;
         loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(addr) => {
@@ -109,7 +119,11 @@ impl Server {
                 Err(_) => return Err(server.failure("the server did not announce its address")),
             }
         }
-        let mut conn = Conn::open(&server.addr, Duration::from_secs(60))?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(server.failure("the server did not answer in time"));
+        }
+        let mut conn = Conn::open(&server.addr, left)?;
         let hello = conn.ok("HELLO 3", &["HELLO", "3"])?;
         let version = resp::field(&hello, "version").map(resp::text).unwrap_or_default();
         if !supported(&version) {
@@ -145,24 +159,43 @@ impl Server {
     /// # Errors
     ///
     /// It does not exit in time (it is then killed) or exits with failure.
-    pub fn stop(mut self) -> io::Result<()> {
-        let mut child = self.child.take().expect("a running server");
-        terminate(&mut child)?;
-        let deadline = Instant::now() + STOP_DEADLINE;
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    return Ok(());
-                }
-                return Err(self.failure(&format!("the server exited with {status} on shutdown")));
+    pub fn stop(self) -> io::Result<()> {
+        self.stop_within(STOP_DEADLINE)
+    }
+
+    /// [`Server::stop`], the exit awaited for `limit`. The child stays in
+    /// `self` until reaped; then what it left of its group is killed with it.
+    fn stop_within(mut self, limit: Duration) -> io::Result<()> {
+        terminate(self.child_mut())?;
+        let deadline = Instant::now() + limit;
+        let exited = loop {
+            if let Some(status) = self.child_mut().try_wait()? {
+                break Ok(status);
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(self.failure("the server did not shut down in time and was killed"));
+                break Err(self.failure("the server did not shut down in time and was killed"));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let gone = self.end_group();
+        let status = exited?;
+        if !gone {
+            return Err(self.failure("the server exited but a process it started is still alive"));
         }
+        if status.success() {
+            Ok(())
+        } else {
+            Err(self.failure(&format!("the server exited with {status} on shutdown")))
+        }
+    }
+
+    /// Kill the server's process group, reap the server and wait for the
+    /// group to be gone: true if it is within [`GROUP_DRAIN`].
+    fn end_group(&mut self) -> bool {
+        let Some(mut child) = self.child.take() else { return true };
+        let _ = child.kill();
+        let _ = child.wait();
+        true
     }
 
     fn child_mut(&mut self) -> &mut Child {
@@ -182,10 +215,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.end_group();
     }
 }
 
@@ -236,6 +266,46 @@ fn terminate(child: &mut Child) -> io::Result<()> {
     child.kill()
 }
 
+/// SIGKILL to the process group `pid` leads.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn kill_group(pid: u32) {
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        // SAFETY: killpg takes no pointers.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_: u32) {}
+
+/// Whether a process of the group `pid` led is still alive. Only ESRCH
+/// counts as gone: a member signal 0 may not reach (EPERM) is still one.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn group_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    // SAFETY: signal 0 only checks that the group exists.
+    let r = unsafe { libc::killpg(pid, 0) };
+    r == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn group_alive(_: u32) -> bool {
+    false
+}
+
+fn group_gone_within(pid: u32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while group_alive(pid) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +328,75 @@ mod tests {
         for v in ["", "0.8", "0.8.", "0.7.9", "0.9.0", "0.80.1", "0.8.0-rc1", "1.0.0"] {
             assert!(!supported(v), "{v}");
         }
+    }
+
+    /// A fake server: a shell script that ignores the CLI's arguments.
+    fn fake(dir: &Path, name: &str, body: &str) -> ServerSpec {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join(name);
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ServerSpec { bin }
+    }
+
+    fn running(spec: &ServerSpec) -> Server {
+        let mut cmd = Command::new(&spec.bin);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        Server { child: Some(cmd.spawn().unwrap()), addr: String::new(), version: String::new(), stderr: Arc::default() }
+    }
+
+    /// Every way a server can fail to start ends within the start's one
+    /// deadline, its whole group gone: silent, dead at once, a descendant
+    /// left holding its output while it exits.
+    #[test]
+    fn a_failed_start_ends_within_its_deadline_and_leaves_no_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = Duration::from_secs(2);
+        for (name, body, says, left) in [
+            ("silent", "exec sleep 6011", "did not announce its address", "sleep 6011"),
+            ("dead", "exit 3", "exited at startup", "dead"),
+            ("holder", "sleep 6012 & exit 0", "exited at startup", "sleep 6012"),
+        ] {
+            let spec = fake(dir.path(), name, body);
+            let t = Instant::now();
+            let err = Server::start_within(&spec, dir.path(), false, limit).err().expect("a fake server started");
+            assert!(err.to_string().contains(says), "{name}: {err}");
+            assert!(t.elapsed() < limit + GROUP_DRAIN, "{name}: {:?}", t.elapsed());
+            assert!(!pgrep(left), "{name}: a process of it is alive");
+        }
+    }
+
+    /// The stop's deadline holds against a server deaf to SIGTERM, and a
+    /// clean stop does not leave a descendant behind.
+    #[test]
+    fn a_stop_ends_within_its_deadline_and_takes_the_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = Duration::from_secs(1);
+        let deaf = running(&fake(dir.path(), "deaf", "trap '' TERM\nexec sleep 6013"));
+        let pid = deaf.child.as_ref().unwrap().id();
+        std::thread::sleep(Duration::from_millis(100));
+        let t = Instant::now();
+        let err = deaf.stop_within(limit).unwrap_err();
+        assert!(err.to_string().contains("did not shut down in time"), "{err}");
+        assert!(t.elapsed() < limit + GROUP_DRAIN, "{:?}", t.elapsed());
+        assert!(!group_alive(pid), "the deaf server's group outlived its stop");
+
+        let parent = running(&fake(dir.path(), "parent", "trap 'exit 0' TERM\nsleep 6014 &\nwait"));
+        let pid = parent.child.as_ref().unwrap().id();
+        std::thread::sleep(Duration::from_millis(100));
+        parent.stop_within(limit).unwrap();
+        assert!(!group_alive(pid), "a descendant outlived a clean stop");
+
+        let dropped = running(&fake(dir.path(), "dropped", "sleep 6015 &\nexec sleep 6016"));
+        let pid = dropped.child.as_ref().unwrap().id();
+        drop(dropped);
+        assert!(!group_alive(pid), "a dropped server's group is alive");
+    }
+
+    /// Whether a process whose command line contains `pattern` is alive.
+    fn pgrep(pattern: &str) -> bool {
+        Command::new("pgrep").args(["-f", pattern]).output().is_ok_and(|o| o.status.success())
     }
 
     #[test]
