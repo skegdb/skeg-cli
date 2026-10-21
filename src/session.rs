@@ -101,48 +101,95 @@ pub fn credentials(e: &Effective, no_input: bool, stdin_is_tty: bool) -> Result<
     Ok(Some(Login { user, password: Secret::new(password) }))
 }
 
-/// Read a password from the terminal with echo and signal keys off, so an
-/// interrupt is a cancelled prompt and the terminal is put back either way.
-// ponytail: no PTY test here; the shell's PTY harness (UX08) is where one belongs.
-#[allow(unsafe_code)]
+/// Read a password from the controlling terminal: [`prompt_on`] on
+/// `/dev/tty`, its mode set with `tcsetattr`.
 fn prompt(user: &str) -> Result<Vec<u8>, CliError> {
-    use std::os::fd::AsRawFd;
     let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").map_err(|e| fail(ErrorCode::Operational, format!("cannot open the terminal: {e}"), None))?;
+    prompt_on(&tty, user, &set_mode)
+}
+
+#[allow(unsafe_code)]
+fn set_mode(fd: i32, mode: &libc::termios) -> io::Result<()> {
+    // SAFETY: an open descriptor and a mode read from it, possibly changed.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, mode) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// Read a password typed at `tty`. The line is read a key at a time with
+/// echo, line editing and signal keys off, so nothing typed is shown and
+/// Ctrl-C cancels at once; backspace and Ctrl-U edit, Enter ends, Ctrl-D on
+/// an empty line is the end of input. A mode that cannot be set stops the
+/// prompt before it asks or reads; the previous mode is set back however it
+/// ends, and failing that is an error of its own on the ordinary path (the
+/// password is then dropped). A process killed meanwhile leaves the mode as
+/// it was set. `user` is shown with its control characters escaped.
+/// `set` is the mode setter: `tcsetattr`, or a test's.
+///
+/// # Errors
+///
+/// The mode not read, set or set back (operational), the prompt cancelled
+/// (interrupted), the end of input or an empty or too long line (usage).
+#[allow(unsafe_code)]
+pub fn prompt_on(tty: &std::fs::File, user: &str, set: &dyn Fn(i32, &libc::termios) -> io::Result<()>) -> Result<Vec<u8>, CliError> {
+    use std::os::fd::AsRawFd;
     let fd = tty.as_raw_fd();
+    let op = |what: &str, e: io::Error| fail(ErrorCode::Operational, format!("{what}: {e}"), None);
     // SAFETY: termios is plain data; tcgetattr fills it for an open descriptor.
     let mut saved: libc::termios = unsafe { std::mem::zeroed() };
     if unsafe { libc::tcgetattr(fd, &raw mut saved) } != 0 {
-        return Err(fail(ErrorCode::Operational, format!("cannot read the terminal's mode: {}", io::Error::last_os_error()), None));
+        return Err(op("cannot read the terminal's mode", io::Error::last_os_error()));
     }
-    struct Restore(i32, libc::termios);
-    impl Drop for Restore {
+    let mut quiet = saved;
+    quiet.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG | libc::IEXTEN);
+    quiet.c_cc[libc::VMIN] = 1;
+    quiet.c_cc[libc::VTIME] = 0;
+    set(fd, &quiet).map_err(|e| op("cannot turn the terminal's echo off", e))?;
+    struct Restore<'a>(i32, libc::termios, &'a dyn Fn(i32, &libc::termios) -> io::Result<()>, bool);
+    impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            // SAFETY: the descriptor is open for the guard's life; the mode is the one read.
-            unsafe { libc::tcsetattr(self.0, libc::TCSANOW, &raw const self.1) };
+            if !self.3 {
+                let _ = (self.2)(self.0, &self.1);
+            }
         }
     }
-    let _restore = Restore(fd, saved);
-    let mut quiet = saved;
-    quiet.c_lflag &= !(libc::ECHO | libc::ISIG);
-    // SAFETY: as above, a mode derived from the one read.
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw const quiet) };
-    let mut out = &tty;
-    let _ = write!(out, "password for {user}: ");
-    let mut line = Vec::new();
-    let mut byte = [0u8; 1];
-    let mut input = &tty;
+    let mut restore = Restore(fd, saved, set, false);
+    let line = read_line(tty, user);
+    restore.3 = true;
+    let restored = set(fd, &saved);
+    let mut out = tty;
+    let _ = writeln!(out);
+    restored.map_err(|e| op("cannot set the terminal's mode back", e))?;
+    line
+}
+
+fn read_line(tty: &std::fs::File, user: &str) -> Result<Vec<u8>, CliError> {
+    let mut out = tty;
+    let _ = write!(out, "password for {}: ", crate::output::cell(user));
+    let _ = out.flush();
+    let (mut line, mut key, mut input) = (Vec::new(), [0u8; 1], tty);
     loop {
-        match input.read(&mut byte) {
+        match input.read(&mut key) {
             Ok(0) => return Err(fail(ErrorCode::Usage, "no password typed (end of input)", None)),
-            Ok(_) if byte[0] == 0x03 => return Err(fail(ErrorCode::Interrupted, "password prompt cancelled", None)),
-            Ok(_) if byte[0] == b'\n' => break,
-            Ok(_) if line.len() >= crate::auth::secret::MAX_SECRET_BYTES => return Err(fail(ErrorCode::Usage, "the password is too long", None)),
-            Ok(_) => line.push(byte[0]),
+            Ok(_) => match key[0] {
+                0x03 => return Err(fail(ErrorCode::Interrupted, "password prompt cancelled", None)),
+                0x04 if line.is_empty() => return Err(fail(ErrorCode::Usage, "no password typed (end of input)", None)),
+                b'\r' | b'\n' => break,
+                0x7f | 0x08 => {
+                    line.pop();
+                }
+                0x15 => line.clear(),
+                c if c < 0x20 => {}
+                c if line.len() >= crate::auth::secret::MAX_SECRET_BYTES => {
+                    let _ = c;
+                    return Err(fail(ErrorCode::Usage, "the password is too long", None));
+                }
+                c => line.push(c),
+            },
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // A terminal whose other end is gone reads as EIO.
+            Err(e) if e.raw_os_error() == Some(libc::EIO) => return Err(fail(ErrorCode::Usage, "no password typed (end of input)", None)),
             Err(e) => return Err(fail(ErrorCode::Operational, format!("cannot read the terminal: {e}"), None)),
         }
     }
-    let _ = writeln!(out);
     if line.is_empty() {
         return Err(fail(ErrorCode::Usage, "the password is empty", None));
     }
