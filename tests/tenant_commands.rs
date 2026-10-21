@@ -230,12 +230,6 @@ fn nothing_is_sent_without_a_confirmation() {
     assert!(sent.lock().unwrap().is_empty(), "sent without a confirmation: {:?}", sent.lock().unwrap());
 }
 
-fn client_config(dir: &std::path::Path, addr: &str) -> String {
-    let p = dir.join("client.json");
-    std::fs::write(&p, format!(r#"{{"schema_version":1,"default":"prod","profiles":{{"prod":{{"addr":"{addr}","protocol":"resp3"}}}}}}"#)).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    p.display().to_string()
-}
 
 /// On a terminal: the question says which command it is (erase leaves the
 /// logins, delete revokes them); a no sends nothing; a yes goes to the target
