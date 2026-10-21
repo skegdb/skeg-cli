@@ -311,6 +311,11 @@ fn new_failure(args: &[String], command: &str, e: &crate::error::CliError) -> Cl
 fn run_status(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
     use crate::error::{CliError, ErrorCode};
     let usage = |m: String| CliError { code: ErrorCode::Usage, message: m, write_outcome: None };
+    let (watch, rest) = match args::take_watch(args) {
+        Ok(w) => w,
+        Err(m) => return new_failure(args, "status", &usage(m)),
+    };
+    let (args_all, args) = (args, rest.as_slice());
     let c = match args::parse_client(args, args::STATUS_USAGE) {
         Ok(Some(c)) if c.operands.is_empty() => c,
         Ok(Some(c)) => return new_failure(args, "status", &usage(format!("'status' takes no operand ({:?})", c.operands[0]))),
@@ -324,6 +329,11 @@ fn run_status(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExi
         };
         let e = crate::profile::resolve(&c.flags, env, &file)?;
         let login = crate::session::credentials(&e, c.no_input, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
+        if let Some(w) = &watch {
+            let stop = interrupted();
+            let end = crate::status::watch(&e, login.as_ref(), w.interval, w.count, c.json, stop, &mut |t| crate::output::out_live(t))?;
+            return Ok(if end == crate::status::WatchEnd::Interrupted { WATCH_INTERRUPTED.to_owned() } else { String::new() });
+        }
         let data = crate::status::status(&e, login.as_ref())?;
         Ok(if c.json {
             format!("{}\n", crate::output::envelope("status", e.addr.value.as_deref(), "ok", data, &[]))
@@ -332,7 +342,24 @@ fn run_status(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExi
         })
     };
     match run() {
+        Ok(t) if t == WATCH_INTERRUPTED => CliExit { code: ErrorCode::Interrupted as u8 },
         Ok(text) => w(&text).map_or(CliExit { code: 1 }, |()| CliExit { code: 0 }),
-        Err(e) => new_failure(args, "status", &e),
+        Err(e) => new_failure(args_all, "status", &e),
     }
+}
+
+/// What a watch ended by Ctrl-C returns, to exit 130 with nothing more written.
+const WATCH_INTERRUPTED: &str = "\0watch interrupted";
+
+/// Ctrl-C, as a flag a watch reads between samples: the first press ends it
+/// after the sample in flight.
+#[allow(unsafe_code)]
+fn interrupted() -> &'static std::sync::atomic::AtomicBool {
+    static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    extern "C" fn on_sigint(_: libc::c_int) {
+        STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    // SAFETY: the handler only stores to an atomic, which is signal-safe.
+    unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
+    &STOP
 }

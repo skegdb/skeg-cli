@@ -18,8 +18,13 @@ use crate::session::{Login, Session, Target};
 /// Nothing answering (operational), the deadline (timeout), the login
 /// refused (denied), a reply that is not a server's.
 pub fn status(e: &Effective, login: Option<&Login>) -> Result<serde_json::Value, CliError> {
-    let target = Target::from_effective(e)?;
-    let mut session = Session::open(&target, login)?;
+    let mut session = Session::open(&Target::from_effective(e)?, login)?;
+    sample(&mut session, login)
+}
+
+/// One sample over an open session: its HELLO answer, a timed PING, the
+/// operator's figures.
+fn sample(session: &mut Session, login: Option<&Login>) -> Result<serde_json::Value, CliError> {
     let hello = session.hello().clone();
     let started = Instant::now();
     match session.read(&[b"PING".as_slice()])? {
@@ -99,4 +104,104 @@ pub fn render(d: &serde_json::Value) -> String {
         (_, r) => format!("stats: unavailable ({})\n", cell(r.unwrap_or("error"))),
     };
     out
+}
+
+/// How a watch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEnd {
+    Count,
+    Interrupted,
+    ReaderGone,
+}
+
+/// `status --watch`: a sample every `interval`, each under its own deadline
+/// (the target's timeout), the connection kept while it is healthy and made
+/// again after a sample fails; none overlapping, and one late sample does not
+/// start a burst to catch up. Each sample is written as it is taken, nothing
+/// kept but counters; `write` says whether its reader is still there. Ends at
+/// `count` samples, at `stop`, or when the reader has gone.
+///
+/// # Errors
+///
+/// A refused login (denied: final), or a usage error in the target.
+pub fn watch(
+    e: &Effective,
+    login: Option<&Login>,
+    interval: std::time::Duration,
+    count: Option<u64>,
+    json: bool,
+    stop: &std::sync::atomic::AtomicBool,
+    write: &mut dyn FnMut(&str) -> std::io::Result<bool>,
+) -> Result<WatchEnd, CliError> {
+    use std::sync::atomic::Ordering;
+    let target = Target::from_effective(e)?;
+    let addr = e.addr.value.clone();
+    let mut session: Option<Session> = None;
+    let (mut seq, mut up) = (0u64, 0u64);
+    let io = |e: std::io::Error| CliError { code: ErrorCode::Operational, message: format!("cannot write the output: {e}"), write_outcome: None };
+    let end = loop {
+        if stop.load(Ordering::SeqCst) {
+            break WatchEnd::Interrupted;
+        }
+        if count.is_some_and(|c| seq >= c) {
+            break WatchEnd::Count;
+        }
+        let started = Instant::now();
+        let at = crate::output::rfc3339(std::time::SystemTime::now());
+        let taken = match session.as_mut() {
+            Some(s) => s.set_deadline(target.timeout).and_then(|()| sample(s, login)),
+            None => Session::open(&target, login).and_then(|mut s| {
+                let d = sample(&mut s, login);
+                session = Some(s);
+                d
+            }),
+        };
+        let data = match taken {
+            Ok(d) => {
+                up += 1;
+                d
+            }
+            Err(err) if err.code == ErrorCode::Denied => return Err(err),
+            Err(err) => {
+                session = None;
+                serde_json::json!({"reachable": false, "error": {"code": err.code.name(), "message": err.message}})
+            }
+        };
+        let line = if json {
+            format!("{}\n", serde_json::json!({"type": "sample", "schema_version": 1, "command": "status", "seq": seq, "time": at, "target": addr, "data": data}))
+        } else {
+            sample_line(&at, &data)
+        };
+        if !write(&line).map_err(io)? {
+            break WatchEnd::ReaderGone;
+        }
+        seq += 1;
+        let next = started + interval;
+        while Instant::now() < next && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep((next - Instant::now()).min(std::time::Duration::from_millis(20)));
+        }
+    };
+    if end != WatchEnd::ReaderGone {
+        let ended = if end == WatchEnd::Count { "count" } else { "interrupted" };
+        let summary = if json {
+            format!("{}\n", serde_json::json!({"type": "summary", "schema_version": 1, "command": "status", "samples": seq, "reachable": up, "unreachable": seq - up, "ended": ended}))
+        } else {
+            format!("{seq} samples, {up} reachable, ended: {ended}\n")
+        };
+        write(&summary).map_err(io)?;
+    }
+    Ok(end)
+}
+
+fn sample_line(at: &str, d: &serde_json::Value) -> String {
+    use crate::output::cell;
+    if d["reachable"] == true {
+        let stats = match (d["stats"]["status"].as_str(), d["stats"]["reason"].as_str()) {
+            (Some("available"), _) => "available".to_owned(),
+            (_, r) => format!("unavailable ({})", cell(r.unwrap_or("error"))),
+        };
+        format!("{at} reachable {:.1} ms, stats {stats}\n", d["latency_ms"].as_f64().unwrap_or_default())
+    } else {
+        format!("{at} unreachable: {}\n", cell(d["error"]["message"].as_str().unwrap_or("")))
+    }
 }

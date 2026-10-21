@@ -15,6 +15,39 @@ pub fn out(text: &str) -> io::Result<()> {
     ignore_closed_reader(io::stdout().lock().write_all(text.as_bytes()).and_then(|()| io::stdout().flush()))
 }
 
+/// Write `text` to stdout: `Ok(false)` once its reader has gone, so a
+/// command that keeps writing can stop.
+///
+/// # Errors
+///
+/// Any other write error.
+pub fn out_live(text: &str) -> io::Result<bool> {
+    match io::stdout().lock().write_all(text.as_bytes()).and_then(|()| io::stdout().flush()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// `t` as an RFC 3339 UTC timestamp, to the millisecond.
+#[must_use]
+pub fn rfc3339(t: std::time::SystemTime) -> String {
+    let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let (secs, ms) = (d.as_secs(), d.subsec_millis());
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Days to a civil date (Howard Hinnant's algorithm), from 1970-01-01.
+    let z = days.cast_signed() + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
 /// Write `text` to stderr, best effort: a diagnosis that cannot be written
 /// changes nothing.
 pub fn err(text: &str) {
@@ -104,6 +137,14 @@ mod tests {
         let shown = cell(hostile);
         assert!(!shown.chars().any(char::is_control), "{shown:?}");
         assert_eq!(shown, "a\\u{1b}]0;owned\\u{7}b\\nc\\u{9b}d");
+    }
+
+    #[test]
+    fn timestamps_are_rfc3339_utc() {
+        let at = |s: u64| rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_millis(s));
+        assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(at(951_782_400_123), "2000-02-29T00:00:00.123Z");
+        assert_eq!(at(1_792_540_800_000), "2026-10-21T00:00:00.000Z");
     }
 
     #[test]

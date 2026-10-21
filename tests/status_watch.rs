@@ -111,7 +111,8 @@ fn records(stdout: &[u8]) -> Vec<serde_json::Value> {
 fn samples_come_one_interval_apart_over_one_connection() {
     let (addr, seen) = server(|_| OnPing::Answer, FIGURES);
     let start = Instant::now();
-    let o = watch(&addr, &["--interval", "200", "--count", "3", "--json"]).output().unwrap();
+    // A deadline shorter than the whole watch: each sample has its own.
+    let o = watch(&addr, &["--interval", "200", "--count", "3", "--timeout", "300", "--json"]).output().unwrap();
     let took = start.elapsed();
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let r = records(&o.stdout);
@@ -172,6 +173,16 @@ fn ctrl_c_ends_the_watch_with_its_summary() {
         libc::kill(libc::pid_t::try_from(child.id()).unwrap(), libc::SIGINT)
     };
     let sent = Instant::now();
+    let pid = child.id();
+    // A watch deaf to Ctrl-C is killed after 5 s, so this test ends either way.
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        #[allow(unsafe_code)]
+        // SAFETY: kill takes no pointers; at worst the pid is already reaped and gone.
+        unsafe {
+            libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGKILL)
+        };
+    });
     let rest: Vec<String> = lines.map_while(Result::ok).collect();
     let status = child.wait().unwrap();
     assert!(sent.elapsed() < Duration::from_secs(3), "Ctrl-C took {:?}", sent.elapsed());

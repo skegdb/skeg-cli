@@ -481,6 +481,17 @@ impl Session {
         }
     }
 
+    /// A new deadline, `timeout` from now, for what the session does next: one
+    /// per operation on a session that outlives one (a watch, a shell).
+    ///
+    /// # Errors
+    ///
+    /// A timeout too long for the clock (usage).
+    pub fn set_deadline(&mut self, timeout: Duration) -> Result<(), CliError> {
+        self.deadline = Instant::now().checked_add(timeout).ok_or_else(|| fail(ErrorCode::Usage, "the timeout is too long for this clock", None))?;
+        Ok(())
+    }
+
     /// The server's answer to `HELLO`: its name, version and protocol.
     #[must_use]
     pub fn hello(&self) -> &Frame {

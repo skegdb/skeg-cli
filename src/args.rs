@@ -735,7 +735,8 @@ pub fn parse_profile(args: &[String]) -> Result<Option<ProfileCommand>, String> 
 pub const STATUS_USAGE: &str = "skeg-cli status - whether a server answers, and to whom
 
 USAGE:
-    skeg-cli status [--json] [--profile NAME] [--addr IP:PORT] [--user USER]
+    skeg-cli status [--watch [--interval MS] [--count N]]
+                    [--json] [--profile NAME] [--addr IP:PORT] [--user USER]
                     [--password-file FILE] [--connect-timeout MS] [--timeout MS]
                     [--client-config FILE] [--no-input]
 
@@ -744,4 +745,51 @@ operator's figures (SKEG.STATS). A refusal of those figures leaves the server
 reachable: the section says unavailable (permission_denied). Exit 0 when the
 server answers; 5 when the login is refused; 4 past the deadline; 1 when
 nothing answers; 2 for a usage error.
+
+--watch takes a sample every --interval (1000 ms by default), each under its
+own --timeout, over one connection kept while it is healthy; a failed sample is
+reported and the next one connects again. With --json, one JSON line per sample
+and a summary line at the end. It ends after --count samples, at Ctrl-C (exit
+130), or when its output is no longer read.
 ";
+
+/// What `status --watch` was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Watch {
+    pub interval: std::time::Duration,
+    pub count: Option<u64>,
+}
+
+/// `--watch`, `--interval MS` and `--count N` taken out of a status command's
+/// arguments; the rest left for [`parse_client`].
+///
+/// # Errors
+///
+/// A flag given twice, a value missing or not a positive number, or
+/// `--interval`/`--count` without `--watch`.
+pub fn take_watch(args: &[String]) -> Result<(Option<Watch>, Vec<String>), String> {
+    let (mut watch, mut interval, mut count, mut rest) = (false, None, None, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut number = |slot: &mut Option<u64>, max: u64| -> Result<(), String> {
+            if slot.is_some() {
+                return Err(format!("'{a}' is given twice"));
+            }
+            let v = it.next().ok_or_else(|| format!("missing value for '{a}'"))?;
+            *slot = Some(v.parse::<u64>().ok().filter(|n| (1..=max).contains(n)).ok_or_else(|| format!("{a} {v:?} is not 1-{max}"))?);
+            Ok(())
+        };
+        match a.as_str() {
+            "--watch" if watch => return Err("'--watch' is given twice".to_owned()),
+            "--watch" => watch = true,
+            "--interval" => number(&mut interval, crate::profile::MAX_TIMEOUT_MS)?,
+            "--count" => number(&mut count, u64::MAX)?,
+            _ => rest.push(a.clone()),
+        }
+    }
+    if !watch && (interval.is_some() || count.is_some()) {
+        return Err("--interval and --count go with --watch".to_owned());
+    }
+    let w = watch.then(|| Watch { interval: std::time::Duration::from_millis(interval.unwrap_or(1000)), count });
+    Ok((w, rest))
+}
