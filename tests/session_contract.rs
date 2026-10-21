@@ -61,7 +61,7 @@ fn a_refused_login_is_denied_once_and_never_retried_anonymously() {
         s.write_all(b"-WRONGPASS invalid username-password pair\r\n").unwrap();
         while f.next_frame(s, &mut buf) {}
     });
-    let e = Session::open(&target, Some(&login())).err().expect("a refused login opened a session");
+    let e = Session::open(&target, Some(&login())).expect_err("a refused login opened a session");
     assert_eq!(e.code, ErrorCode::Denied, "{}", e.message);
     t.join().unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 1, "the session sent more after a refused login");
@@ -73,14 +73,14 @@ fn a_truncated_or_misshapen_reply_is_an_error() {
         f.next_frame(s, &mut Vec::new());
         s.write_all(&HELLO_MAP[..20]).unwrap();
     });
-    let e = Session::open(&target, None).err().expect("a truncated reply opened a session");
+    let e = Session::open(&target, None).expect_err("a truncated reply opened a session");
     assert_eq!(e.code, ErrorCode::Operational, "{}", e.message);
     t.join().unwrap();
     let (target, _, t) = peer(|s, f| {
         f.next_frame(s, &mut Vec::new());
         s.write_all(b"+OK\r\n").unwrap();
     });
-    let e = Session::open(&target, None).err().expect("a HELLO answered +OK opened a session");
+    let e = Session::open(&target, None).expect_err("a HELLO answered +OK opened a session");
     assert_eq!(e.code, ErrorCode::Operational, "{}", e.message);
     t.join().unwrap();
 }
@@ -99,7 +99,7 @@ fn the_deadline_is_one_for_the_whole_operation() {
         }
     });
     let start = Instant::now();
-    let e = Session::open(&target, None).err().expect("a reply past the deadline opened a session");
+    let e = Session::open(&target, None).expect_err("a reply past the deadline opened a session");
     assert_eq!(e.code, ErrorCode::Timeout, "{}", e.message);
     assert!(start.elapsed() < target.timeout + Duration::from_millis(300), "{:?}", start.elapsed());
     t.join().unwrap();
@@ -117,7 +117,7 @@ fn a_lost_ack_is_unknown_and_the_write_is_sent_once() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).err().expect("an unanswered write was confirmed");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("an unanswered write was confirmed");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
     drop(session);
     t.join().unwrap();
@@ -140,10 +140,10 @@ fn a_write_s_outcome_is_the_one_the_server_gave() {
     });
     let mut session = Session::open(&target, None).unwrap();
     assert_eq!(session.mutate(&[b"SET".as_slice(), b"k", b"v"]).unwrap().1, WriteOutcome::Confirmed);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).err().expect("a refused write was confirmed");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a refused write was confirmed");
     assert_eq!(e.write_outcome, Some(WriteOutcome::Rejected), "{}", e.message);
     std::thread::sleep(target.timeout);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).err().expect("a write past the deadline was sent");
+    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"]).expect_err("a write past the deadline was sent");
     assert_eq!((e.code, e.write_outcome), (ErrorCode::Timeout, Some(WriteOutcome::NotSent)), "{}", e.message);
     drop(session);
     t.join().unwrap();
@@ -166,7 +166,7 @@ fn no_password_source_fails_before_connecting() {
     let flags = skeg_cli::profile::Flags { addr: Some("127.0.0.1:1".into()), user: Some("ops".into()), ..Default::default() };
     let e = skeg_cli::profile::resolve(&flags, &|_| None, &file).unwrap();
     for (no_input, tty) in [(true, true), (true, false), (false, false)] {
-        let refused = credentials(&e, no_input, tty).err().expect("a login with no password source went ahead");
+        let refused = credentials(&e, no_input, tty).expect_err("a login with no password source went ahead");
         assert_eq!(refused.code, ErrorCode::Usage, "no_input={no_input} tty={tty}: {}", refused.message);
     }
     let anonymous = skeg_cli::profile::Flags { addr: Some("127.0.0.1:1".into()), ..Default::default() };

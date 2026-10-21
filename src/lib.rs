@@ -22,6 +22,7 @@ pub mod profile;
 mod lock;
 pub mod resp;
 pub mod server;
+pub mod session;
 pub mod stats;
 
 // Kani harnesses; empty outside `cargo kani`.
