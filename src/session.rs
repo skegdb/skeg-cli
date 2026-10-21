@@ -15,6 +15,9 @@ use crate::auth::secret::{SecretError, SecretSource, read_secret};
 use crate::error::{CliError, ErrorCode, WriteOutcome};
 use crate::profile::Effective;
 
+/// How deep a reply's aggregates may nest: the codec's own limit.
+const MAX_DEPTH: usize = 128;
+
 /// The largest reply a session buffers.
 pub const MAX_REPLY_BYTES: usize = 64 << 20;
 
@@ -146,12 +149,181 @@ fn prompt(user: &str) -> Result<Vec<u8>, CliError> {
     Ok(line)
 }
 
-/// One connection under one deadline.
+/// Where a RESP3 frame ends in a buffer that grows, found in one pass over
+/// its bytes however they arrive: the position, the open aggregates and a
+/// bulk's end are kept between reads, and a bulk's payload is skipped, not
+/// scanned. Bounded by a frame's wire size, checked before any byte past it
+/// is waited for.
+#[derive(Debug, Default)]
+struct Scan {
+    pos: usize,
+    line_from: usize,
+    bulk_end: Option<usize>,
+    open: Vec<i64>,
+    started: bool,
+    /// Bytes examined, all frames together.
+    work: u64,
+}
+
+fn bad(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+}
+
+impl Scan {
+    /// `Some(end)` once a whole frame is `buf[..end]`, `None` until more bytes
+    /// come.
+    fn next(&mut self, buf: &[u8], cap: usize) -> io::Result<Option<usize>> {
+        let past = |n: usize| bad(format!("a reply larger than {cap} bytes (at least {n})"));
+        if !self.started {
+            self.open.push(1);
+            self.started = true;
+        }
+        loop {
+            if let Some(end) = self.bulk_end {
+                if end > cap {
+                    return Err(past(end));
+                }
+                if buf.len() < end {
+                    return Ok(None);
+                }
+                if &buf[end - 2..end] != b"\r\n" {
+                    return Err(bad("a bulk string not ended by CRLF"));
+                }
+                self.bulk_end = None;
+                self.pos = end;
+                self.line_from = end;
+                if self.element_done() {
+                    return Ok(Some(end));
+                }
+                continue;
+            }
+            let from = self.line_from.max(self.pos);
+            let Some(cr) = buf[from..].windows(2).position(|w| w == b"\r\n").map(|i| from + i) else {
+                self.work += (buf.len() - from) as u64;
+                self.line_from = buf.len().saturating_sub(1).max(self.pos);
+                if buf.len() > cap {
+                    return Err(past(buf.len()));
+                }
+                return Ok(None);
+            };
+            self.work += (cr + 2 - from) as u64;
+            let next = cr + 2;
+            if next > cap {
+                return Err(past(next));
+            }
+            let body = std::str::from_utf8(&buf[self.pos + 1..cr]).map_err(|_| bad("a header that is not text"))?;
+            let len = || body.parse::<i64>().map_err(|_| bad(format!("a length {body:?}")));
+            let ty = buf[self.pos];
+            self.pos = next;
+            self.line_from = next;
+            match ty {
+                b'+' | b'-' | b':' | b'_' | b'#' | b',' | b'(' => {}
+                b'$' | b'!' | b'=' => {
+                    let n = len()?;
+                    if n >= 0 {
+                        let n = usize::try_from(n).map_err(|_| past(usize::MAX))?;
+                        self.bulk_end = Some(next.checked_add(n).and_then(|e| e.checked_add(2)).ok_or_else(|| past(usize::MAX))?);
+                        continue;
+                    }
+                }
+                b'*' | b'~' | b'>' | b'%' => {
+                    let n = len()?;
+                    let n = if ty == b'%' { n.checked_mul(2).ok_or_else(|| bad("a map too large"))? } else { n };
+                    if n > 0 {
+                        if self.open.len() > MAX_DEPTH {
+                            return Err(bad("a reply nested too deep"));
+                        }
+                        self.open.push(n);
+                        continue;
+                    }
+                }
+                other => return Err(bad(format!("a reply of unknown type {:?}", char::from(other)))),
+            }
+            if self.element_done() {
+                return Ok(Some(next));
+            }
+        }
+    }
+
+    /// One element ended: true once no aggregate is left open.
+    fn element_done(&mut self) -> bool {
+        while let Some(top) = self.open.last_mut() {
+            *top -= 1;
+            if *top > 0 {
+                return false;
+            }
+            self.open.pop();
+        }
+        true
+    }
+}
+
+/// What a command's answer says of the write it was given for: a validator
+/// per command, so only the answer that command gives confirms it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ack {
+    Confirmed,
+    /// Applied, and the server says it is not durable yet.
+    NotDurable(String),
+    /// Some parts applied, some refused.
+    Partial(String),
+    /// Refused: nothing applied.
+    Rejected(String),
+    /// Not an answer this command gives: the stream cannot be trusted.
+    Unrelated,
+}
+
+/// A command answered `+OK` on success: SET and its kin.
+#[must_use]
+pub fn ack_ok(f: &Frame) -> Ack {
+    match f {
+        Frame::Simple(s) if s == "OK" => Ack::Confirmed,
+        Frame::Error(e) => error_ack(e),
+        _ => Ack::Unrelated,
+    }
+}
+
+fn error_ack(e: &str) -> Ack {
+    if e.starts_with("NOTDURABLE") { Ack::NotDurable(e.to_owned()) } else { Ack::Rejected(e.to_owned()) }
+}
+
+/// A batch of `n` writes answered by an array of `n` per-item answers, each
+/// judged by `item`.
+pub fn ack_batch(n: usize, item: fn(&Frame) -> Ack) -> impl Fn(&Frame) -> Ack {
+    move |f| match f {
+        Frame::Array(items) if items.len() == n => {
+            let acks: Vec<Ack> = items.iter().map(item).collect();
+            if acks.contains(&Ack::Unrelated) {
+                return Ack::Unrelated;
+            }
+            let failed: Vec<String> = acks
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| **a != Ack::Confirmed)
+                .map(|(i, a)| format!("[{i}] {a:?}"))
+                .collect();
+            match failed.len() {
+                0 => Ack::Confirmed,
+                k if k == n => Ack::Rejected(failed.join("; ")),
+                k => Ack::Partial(format!("{} of {n} not applied: {}", k, failed.join("; "))),
+            }
+        }
+        Frame::Error(e) => error_ack(e),
+        _ => Ack::Unrelated,
+    }
+}
+
+/// One connection under one deadline. Once its stream cannot be trusted -
+/// a request cut short, an answer lost or out of shape - it sends nothing
+/// more.
 #[derive(Debug)]
 pub struct Session {
     sock: TcpStream,
     buf: BytesMut,
     deadline: Instant,
+    max_reply: usize,
+    scan: Scan,
+    broken: Option<String>,
 }
 
 fn timed_out() -> io::Error {
@@ -167,13 +339,22 @@ impl Session {
     /// A refused login (denied, sent once), the deadline (timeout), a reply
     /// that is cut short or not a `HELLO` answer, or the connection failing.
     pub fn open(target: &Target, login: Option<&Login>) -> Result<Self, CliError> {
+        Self::open_bounded(target, login, MAX_REPLY_BYTES)
+    }
+
+    /// [`Session::open`] with replies bounded at `max_reply` wire bytes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::open`].
+    pub fn open_bounded(target: &Target, login: Option<&Login>, max_reply: usize) -> Result<Self, CliError> {
         let deadline = Instant::now()
             .checked_add(target.timeout)
             .ok_or_else(|| fail(ErrorCode::Usage, "the timeout is too long for this clock", None))?;
         let sock = TcpStream::connect_timeout(&target.addr, target.connect_timeout.min(target.timeout))
             .map_err(|e| CliError::from_io(&io::Error::new(e.kind(), format!("cannot connect to {}: {e}", target.addr)), None))?;
         let _ = sock.set_nodelay(true);
-        let mut session = Self { sock, buf: BytesMut::new(), deadline };
+        let mut session = Self { sock, buf: BytesMut::new(), deadline, max_reply, scan: Scan::default(), broken: None };
         let mut args: Vec<&[u8]> = vec![b"HELLO", b"3"];
         if let Some(l) = login {
             args.extend([b"AUTH".as_slice(), l.user.as_bytes(), l.password.expose()]);
@@ -210,23 +391,27 @@ impl Session {
         Ok(())
     }
 
-    /// The next whole reply, read within what is left of the deadline.
+    /// The next whole reply, read within what is left of the deadline and
+    /// at most `max_reply` bytes on the wire: the scan finds its end, and only
+    /// a frame within the bound is built.
     fn receive(&mut self) -> io::Result<Frame> {
-        let mut tmp = [0u8; 64 * 1024];
+        let mut tmp = vec![0u8; 64 * 1024];
         loop {
-            match parse_frame(&self.buf) {
-                Ok(Some((frame, used))) => {
-                    let _ = self.buf.split_to(used);
-                    return Ok(frame);
-                }
-                Ok(None) => {}
-                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the reply does not parse: {e:?}"))),
+            if let Some(end) = self.scan.next(&self.buf, self.max_reply)? {
+                let work = self.scan.work;
+                self.scan = Scan { work, ..Scan::default() };
+                let frame = match parse_frame(&self.buf[..end]) {
+                    Ok(Some((frame, used))) if used == end => frame,
+                    Ok(_) => return Err(bad("the reply's end was misread")),
+                    Err(e) => return Err(bad(format!("the reply does not parse: {e:?}"))),
+                };
+                let _ = self.buf.split_to(end);
+                self.left()?;
+                return Ok(frame);
             }
-            if self.buf.len() > MAX_REPLY_BYTES {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("a reply larger than {MAX_REPLY_BYTES} bytes")));
-            }
+            let room = (self.max_reply + 1).saturating_sub(self.buf.len()).clamp(1, tmp.len());
             self.sock.set_read_timeout(Some(self.left()?))?;
-            match self.sock.read(&mut tmp) {
+            match self.sock.read(&mut tmp[..room]) {
                 Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the server closed the connection mid-reply")),
                 Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -236,34 +421,85 @@ impl Session {
         }
     }
 
+    /// Bytes the reply scan examined so far: what a test reads to see that
+    /// replies arriving in pieces cost their size, not its square.
+    #[must_use]
+    pub fn scan_work(&self) -> u64 {
+        self.scan.work
+    }
+
+    /// Whether the session may still send: false once its stream cannot be
+    /// trusted.
+    #[must_use]
+    pub fn usable(&self) -> bool {
+        self.broken.is_none()
+    }
+
+    fn check_usable(&self) -> Result<(), CliError> {
+        match &self.broken {
+            Some(why) => Err(fail(ErrorCode::Operational, format!("the session is no longer usable: {why}"), Some(WriteOutcome::NotSent))),
+            None => Ok(()),
+        }
+    }
+
+    fn poison(&mut self, why: &str) {
+        self.broken.get_or_insert_with(|| why.to_owned());
+    }
+
     /// A request that changes nothing: its reply, an error reply included.
     ///
     /// # Errors
     ///
-    /// The deadline, or the connection failing.
+    /// The session no longer usable, the deadline, or the connection failing;
+    /// any of the last two leaves it unusable.
     pub fn read(&mut self, args: &[&[u8]]) -> Result<Frame, CliError> {
-        self.send(args).map_err(|(e, _)| CliError::from_io(&e, None))?;
-        self.receive().map_err(|e| CliError::from_io(&e, None))
+        self.check_usable()?;
+        if let Err((e, _)) = self.send(args) {
+            self.poison(&e.to_string());
+            return Err(CliError::from_io(&e, None));
+        }
+        self.receive().map_err(|e| {
+            self.poison(&e.to_string());
+            CliError::from_io(&e, None)
+        })
     }
 
-    /// A request that may change something, sent once and never again: its
-    /// reply when the server applied it; refused, or not sent, or unknown
-    /// when no answer came after any byte of it went.
+    /// A request that may change something, sent once and never again,
+    /// confirmed only by the answer `ack` accepts for its command. Refused,
+    /// applied but not durable, partly applied, or - when the request went
+    /// in part or whole and no answer of its command came - unknown; then
+    /// the session sends nothing more.
     ///
     /// # Errors
     ///
     /// The outcome when it is not a confirmation, in `write_outcome`.
-    pub fn mutate(&mut self, args: &[&[u8]]) -> Result<(Frame, WriteOutcome), CliError> {
+    pub fn mutate(&mut self, args: &[&[u8]], ack: &dyn Fn(&Frame) -> Ack) -> Result<(Frame, WriteOutcome), CliError> {
+        self.check_usable()?;
         if let Err((e, sent)) = self.send(args) {
+            if sent {
+                self.poison("a write was cut short");
+            }
             return Err(CliError::from_io(&e, Some(if sent { WriteOutcome::Unknown } else { WriteOutcome::NotSent })));
         }
-        match self.receive() {
-            Err(e) => Err(CliError::from_io(&e, Some(WriteOutcome::Unknown))),
-            Ok(Frame::Error(e)) => {
-                let code = if refusal(&e) { ErrorCode::Denied } else { ErrorCode::Operational };
-                Err(fail(code, e, Some(WriteOutcome::Rejected)))
+        let frame = match self.receive() {
+            Ok(f) => f,
+            Err(e) => {
+                self.poison(&e.to_string());
+                return Err(CliError::from_io(&e, Some(WriteOutcome::Unknown)));
             }
-            Ok(f) => Ok((f, WriteOutcome::Confirmed)),
+        };
+        match ack(&frame) {
+            Ack::Confirmed => Ok((frame, WriteOutcome::Confirmed)),
+            Ack::NotDurable(m) => Err(fail(ErrorCode::Partial, format!("applied, not durable yet: {m}"), Some(WriteOutcome::Confirmed))),
+            Ack::Partial(m) => Err(fail(ErrorCode::Partial, m, None)),
+            Ack::Rejected(m) => {
+                let code = if refusal(&m) { ErrorCode::Denied } else { ErrorCode::Operational };
+                Err(fail(code, m, Some(WriteOutcome::Rejected)))
+            }
+            Ack::Unrelated => {
+                self.poison("an answer its command does not give");
+                Err(fail(ErrorCode::WriteUnknown, format!("the write was answered with a {} frame, not its command's answer", kind(&frame)), Some(WriteOutcome::Unknown)))
+            }
         }
     }
 }
