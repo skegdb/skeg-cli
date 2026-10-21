@@ -1,11 +1,12 @@
 //! The auth store operations, offline: the server must be stopped, and reads
 //! the new store at its next start.
 //!
-//! Hashing, the record codec and the save are `skeg-tenant`'s. The CLI adds
-//! what an operator needs around them: an exclusive lock between CLI
-//! writers, a strict read that refuses what the library's lenient open would
-//! silently collapse (a user recorded twice, bytes after the last record), a
-//! file-mode check, and a sync of the directory after the save.
+//! Hashing and the record format are `skeg-tenant`'s. The CLI adds what an
+//! operator needs around them: the credentials' lease, a strict read that
+//! refuses what the library's lenient open would silently collapse (a user
+//! recorded twice, bytes after the last record) and checks its own bytes
+//! against the library's read, a file-mode and single-name check, and a save
+//! that commits by rename and makes it durable.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -13,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use skeg_tenant::TenantId;
 use skeg_tenant::auth::{Argon2Params, AuthStore, PasswordHash, hash_password_with};
+
+/// The store's records, `(user, tenant, hash)`, in file order.
+type Records = Vec<(String, TenantId, String)>;
 
 use crate::args::Argon2Args;
 
@@ -46,9 +50,7 @@ pub fn init(store: &Path, admin_user: &str, admin_tenant: &str, password: &[u8],
     if inspect_file(store)?.is_some() {
         return Err(err(io::ErrorKind::AlreadyExists, format!("{} exists: init never overwrites a store", store.display())));
     }
-    let mut s = AuthStore::open(store).map_err(lib)?;
-    s.insert(admin_user, tenant, hash(password, params)?).map_err(lib)?;
-    commit(&s)
+    commit(store, &[(admin_user.to_owned(), tenant, hash(password, params)?)])
 }
 
 /// Add `user` in `tenant`.
@@ -62,12 +64,12 @@ pub fn create(store: &Path, user: &str, tenant: &str, password: &[u8], cost: &Ar
     let params = params(cost)?;
     require(store)?;
     let _lock = lock(store)?;
-    let (mut s, _) = load(store)?;
-    if s.get(user).is_some() {
+    let (mut records, _) = load(store)?;
+    if records.iter().any(|(u, _, _)| u == user) {
         return Err(err(io::ErrorKind::AlreadyExists, format!("user {user:?} exists: use 'auth user passwd'")));
     }
-    s.insert(user, tenant, hash(password, params)?).map_err(lib)?;
-    commit(&s)
+    records.push((user.to_owned(), tenant, hash(password, params)?));
+    commit(store, &records)
 }
 
 /// Replace `user`'s password, keeping its tenant.
@@ -79,10 +81,10 @@ pub fn passwd(store: &Path, user: &str, password: &[u8], cost: &Argon2Args) -> i
     let params = params(cost)?;
     require(store)?;
     let _lock = lock(store)?;
-    let (mut s, _) = load(store)?;
-    let tenant = s.get(user).map(|r| r.tenant).ok_or_else(|| no_user(user))?;
-    s.upsert(user, tenant, hash(password, params)?).map_err(lib)?;
-    commit(&s)
+    let (mut records, _) = load(store)?;
+    let at = records.iter().position(|(u, _, _)| u == user).ok_or_else(|| no_user(user))?;
+    records[at].2 = hash(password, params)?;
+    commit(store, &records)
 }
 
 /// Remove `user`.
@@ -93,9 +95,10 @@ pub fn passwd(store: &Path, user: &str, password: &[u8], cost: &Argon2Args) -> i
 pub fn delete(store: &Path, user: &str) -> io::Result<()> {
     require(store)?;
     let _lock = lock(store)?;
-    let (mut s, _) = load(store)?;
-    s.remove(user).ok_or_else(|| no_user(user))?;
-    commit(&s)
+    let (mut records, _) = load(store)?;
+    let at = records.iter().position(|(u, _, _)| u == user).ok_or_else(|| no_user(user))?;
+    records.remove(at);
+    commit(store, &records)
 }
 
 /// The logins, sorted by user; only `tenant`'s when given.
@@ -179,18 +182,26 @@ fn params(cost: &Argon2Args) -> io::Result<Argon2Params> {
     .map_err(|e| err(io::ErrorKind::InvalidInput, format!("invalid Argon2 cost: {e}")))
 }
 
-fn hash(password: &[u8], params: Argon2Params) -> io::Result<PasswordHash> {
-    hash_password_with(password, params).map_err(lib)
+fn hash(password: &[u8], params: Argon2Params) -> io::Result<String> {
+    hash_password_with(password, params).map(|h: PasswordHash| h.0).map_err(lib)
 }
 
-/// `Ok(None)` when nothing is at `path`; an error for a link, a non-file or
-/// a file others can read or write.
+/// `Ok(None)` when nothing is at `path`; an error for a link, a non-file, a
+/// file with another name or a file others can read or write.
 fn inspect_file(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
     let m = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    check_file(path, &m)?;
+    Ok(Some(m))
+}
+
+/// What a store must be, from its own metadata: a regular file with this
+/// one name, private to its owner. A second name would be guarded by a
+/// second lease, beside it.
+fn check_file(path: &Path, m: &std::fs::Metadata) -> io::Result<()> {
     if m.file_type().is_symlink() {
         return Err(err(io::ErrorKind::InvalidInput, format!("{} is a symlink; name the store itself", path.display())));
     }
@@ -207,12 +218,20 @@ fn inspect_file(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
                 format!("{} has mode {mode:04o}: an auth store must be private to its owner (0600)", path.display()),
             ));
         }
+        use std::os::unix::fs::MetadataExt;
+        if m.nlink() != 1 {
+            return Err(err(
+                io::ErrorKind::InvalidInput,
+                format!("{} has another name ({} links): a store has one name, so one lease guards it", path.display(), m.nlink()),
+            ));
+        }
     }
-    Ok(Some(m))
+    Ok(())
 }
 
-/// Read the store strictly, and the library's view of the same bytes.
-fn load(path: &Path) -> io::Result<(AuthStore, Vec<Login>)> {
+/// Read the store strictly, checked against the library's view of the same
+/// bytes, from the file as opened: the checks are made on its descriptor.
+fn load(path: &Path) -> io::Result<(Records, Vec<Login>)> {
     if inspect_file(path)?.is_none() {
         return Err(no_store(path));
     }
@@ -224,6 +243,7 @@ fn load(path: &Path) -> io::Result<(AuthStore, Vec<Login>)> {
         opts.custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(path)?;
+    check_file(path, &file.metadata()?)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let records = decode(&bytes).map_err(|why| err(io::ErrorKind::InvalidData, format!("{}: {why}", path.display())))?;
@@ -236,10 +256,27 @@ fn load(path: &Path) -> io::Result<(AuthStore, Vec<Login>)> {
     if !agrees {
         return Err(err(io::ErrorKind::InvalidData, format!("{}: the library reads these bytes differently", path.display())));
     }
-    let mut logins: Vec<Login> =
-        records.into_iter().map(|(user, tenant, _)| Login { user, tenant: tenant.to_string() }).collect();
+    let mut logins: Vec<Login> = records.iter().map(|(user, tenant, _)| Login { user: user.clone(), tenant: tenant.to_string() }).collect();
     logins.sort_by(|a, b| a.user.cmp(&b.user));
-    Ok((store, logins))
+    Ok((records, logins))
+}
+
+/// [`decode`]'s inverse.
+fn encode(records: &[(String, TenantId, String)]) -> io::Result<Vec<u8>> {
+    let len = |n: usize| u32::try_from(n).map_err(|_| err(io::ErrorKind::InvalidInput, "a store field is over 4 GiB"));
+    let mut out = MAGIC.to_vec();
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&len(records.len())?.to_le_bytes());
+    for (user, tenant, hash) in records {
+        let mut body = tenant.as_bytes().to_vec();
+        body.extend_from_slice(&len(user.len())?.to_le_bytes());
+        body.extend_from_slice(&len(hash.len())?.to_le_bytes());
+        body.extend_from_slice(user.as_bytes());
+        body.extend_from_slice(hash.as_bytes());
+        out.extend_from_slice(&crc32c::crc32c(&body).to_le_bytes());
+        out.extend(body);
+    }
+    Ok(out)
 }
 
 /// The v1 records, `(user, tenant, hash)`: `[SKEGAUTH][u32 version][u32 n]`
@@ -291,8 +328,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, TenantId, String)>, St
     Ok(out)
 }
 
-/// Exclusive, non-blocking: one CLI writer at a time. The lock is on a
-/// sibling file, since the save replaces the store's inode.
+/// The credentials' lease: exclusive, non-blocking, on a sibling file, since
+/// the save replaces the store's inode. A server holds the same lease for
+/// its life (shared when it only serves), so a write is refused while one
+/// runs, and a server does not start while a write holds it.
 pub(crate) fn lock(store: &Path) -> io::Result<File> {
     let mut name = store.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, "the store path has no file name"))?.to_owned();
     name.push(".lock");
@@ -307,7 +346,7 @@ pub(crate) fn lock(store: &Path) -> io::Result<File> {
     let file = opts.open(&path)?;
     crate::lock::try_lock(&file, crate::lock::Mode::Exclusive).map_err(|e| {
         if e.kind() == io::ErrorKind::WouldBlock {
-            err(io::ErrorKind::WouldBlock, format!("{} is held by another skeg-cli auth command", path.display()))
+            err(io::ErrorKind::WouldBlock, format!("{} is held by a running server or another skeg-cli auth command", path.display()))
         } else {
             e
         }
@@ -315,16 +354,59 @@ pub(crate) fn lock(store: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Save, then make the rename durable.
-fn commit(s: &AuthStore) -> io::Result<()> {
-    s.save().map_err(|e| io::Error::other(format!("not saved: {e}; the previous store is still in place")))?;
-    let dir = match s.path().parent() {
+/// Where a save can fail, for the tests that make it fail there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Write,
+    SyncFile,
+    Rename,
+    SyncDir,
+}
+
+/// Save `records` to `store`: a new temporary, 0600, never through a link,
+/// written and synced; the rename is the commit; then the directory's sync
+/// makes it durable (`sync_all`, which is `F_FULLFSYNC` on macOS).
+fn commit(store: &Path, records: &[(String, TenantId, String)]) -> io::Result<()> {
+    commit_with(store, &encode(records)?, &mut |_| Ok(()))
+}
+
+fn commit_with(store: &Path, bytes: &[u8], fault: &mut dyn FnMut(Phase) -> io::Result<()>) -> io::Result<()> {
+    use std::io::Write;
+    let mut name = store.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, "the store path has no file name"))?.to_owned();
+    name.push(".tmp");
+    let tmp = store.with_file_name(name);
+    let mut publish = || -> io::Result<()> {
+        // A crash's leftover, or a link put there: removed, never written through.
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&tmp)?;
+        fault(Phase::Write)?;
+        f.write_all(bytes)?;
+        fault(Phase::SyncFile)?;
+        f.sync_all()?;
+        fault(Phase::Rename)?;
+        std::fs::rename(&tmp, store)
+    };
+    if let Err(e) = publish() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io::Error::other(format!("not saved: {e}; the previous store is still in place")));
+    }
+    let dir = match store.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    File::open(&dir).and_then(|d| d.sync_all()).map_err(|e| {
+    fault(Phase::SyncDir).and_then(|()| File::open(&dir)?.sync_all()).map_err(|e| {
         io::Error::other(format!(
-            "saved, but {} could not be synced ({e}): a crash now may bring the previous store back",
+            "saved, but {} could not be synced ({e}): the new store is in place, but a crash now may bring the previous one back",
             dir.display()
         ))
     })
@@ -373,6 +455,40 @@ mod tests {
         let last = flipped.len() - 1;
         flipped[last] ^= 1;
         assert!(decode(&flipped).unwrap_err().contains("checksum"));
+    }
+
+    #[test]
+    fn encode_is_what_decode_and_the_library_read() {
+        let records: Records = vec![
+            ("alice".to_owned(), TenantId::from_bytes([1; 16]), "h1".to_owned()),
+            ("bob".to_owned(), TenantId::from_bytes([2; 16]), String::new()),
+        ];
+        let bytes = encode(&records).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), records);
+        assert_eq!(bytes, file(&[record("alice", [1; 16], "h1"), record("bob", [2; 16], "")]));
+        assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), Records::new());
+    }
+
+    /// Before the rename nothing changed; after it the store is the new one,
+    /// and only its durability is in question. No temporary is left.
+    #[test]
+    fn a_save_failing_at_each_phase_says_what_it_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("auth.kdb");
+        let old = encode(&[("a".to_owned(), TenantId::from_bytes([1; 16]), "h".to_owned())]).unwrap();
+        let new = encode(&[("b".to_owned(), TenantId::from_bytes([2; 16]), "h".to_owned())]).unwrap();
+        for at in [Phase::Write, Phase::SyncFile, Phase::Rename, Phase::SyncDir] {
+            std::fs::write(&store, &old).unwrap();
+            let e = commit_with(&store, &new, &mut |p| if p == at { Err(io::Error::other("injected")) } else { Ok(()) })
+                .unwrap_err()
+                .to_string();
+            let (prefix, kept) = if at == Phase::SyncDir { ("saved, but", &new) } else { ("not saved", &old) };
+            assert!(e.starts_with(prefix) && e.contains("injected"), "{at:?}: {e}");
+            assert_eq!(&std::fs::read(&store).unwrap(), kept, "{at:?}");
+            assert!(!dir.path().join("auth.kdb.tmp").exists(), "{at:?}: a temporary was left");
+        }
+        commit_with(&store, &new, &mut |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&store).unwrap(), new);
     }
 
     #[test]
