@@ -332,6 +332,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, TenantId, String)>, St
 /// the save replaces the store's inode. A server holds the same lease for
 /// its life (shared when it only serves), so a write is refused while one
 /// runs, and a server does not start while a write holds it.
+/// The refusal does not name who holds it: a server or a CLI, it cannot tell.
 pub(crate) fn lock(store: &Path) -> io::Result<File> {
     let mut name = store.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, "the store path has no file name"))?.to_owned();
     name.push(".lock");
@@ -346,7 +347,7 @@ pub(crate) fn lock(store: &Path) -> io::Result<File> {
     let file = opts.open(&path)?;
     crate::lock::try_lock(&file, crate::lock::Mode::Exclusive).map_err(|e| {
         if e.kind() == io::ErrorKind::WouldBlock {
-            err(io::ErrorKind::WouldBlock, format!("{} is held by a running server or another skeg-cli auth command", path.display()))
+            err(io::ErrorKind::WouldBlock, format!("{} is locked by another process", path.display()))
         } else {
             e
         }

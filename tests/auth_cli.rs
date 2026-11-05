@@ -221,19 +221,25 @@ fn a_duplicated_user_is_refused_not_collapsed() {
     assert_eq!(f.bytes(), b);
 }
 
+/// Whoever holds the lock, exclusive like a writer or shared like a read-only
+/// server, the write is refused without naming a holder the CLI cannot see.
 #[test]
 fn a_second_writer_is_refused_while_the_first_holds_the_lock() {
     use std::os::fd::AsRawFd;
     let f = Fixture::new();
     f.init("root", "ops", "p0");
-    let lock = std::fs::OpenOptions::new().read(true).write(true).open(f.dir.path().join("auth.kdb.lock")).unwrap();
-    // SAFETY: flock takes no pointers.
-    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
-    let before = f.bytes();
-    let o = f.create("a", "t", "p");
-    assert!(err(&o).contains("held by a running server or another skeg-cli auth command"), "{}", err(&o));
-    assert_eq!(f.bytes(), before);
-    drop(lock);
+    for (how, mode) in [("exclusive", libc::LOCK_EX), ("shared", libc::LOCK_SH)] {
+        let lock = std::fs::OpenOptions::new().read(true).write(true).open(f.dir.path().join("auth.kdb.lock")).unwrap();
+        // SAFETY: flock takes no pointers.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), mode | libc::LOCK_NB) }, 0, "{how}");
+        let before = f.bytes();
+        let o = f.create("a", "t", "p");
+        let said = err(&o);
+        assert!(said.contains("auth.kdb.lock is locked by another process"), "{how}: {said}");
+        assert!(!said.contains("skeg-cli auth command"), "{how}: names a holder: {said}");
+        assert_eq!(f.bytes(), before, "{how}");
+        drop(lock);
+    }
     assert!(f.create("a", "t", "p").status.success());
 }
 
