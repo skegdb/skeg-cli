@@ -488,7 +488,7 @@ fn a_running_server_refuses_a_cli_write_until_it_stops() {
         let before = f.bytes();
         for o in [f.create("a", "t", "p"), f.passwd("root", "x"), f.run(&["auth", "user", "delete", "--store", &f.s(), "--user", "root"])] {
             assert!(!o.status.success(), "{extra:?}: a CLI write went through");
-            assert!(err(&o).contains("held by a running server"), "{extra:?}: {}", err(&o));
+            assert!(err(&o).contains("is locked by another process"), "{extra:?}: {}", err(&o));
         }
         assert_eq!(f.bytes(), before, "{extra:?}");
         assert!(srv.login("root", "root-pw").is_ok(), "{extra:?}");
