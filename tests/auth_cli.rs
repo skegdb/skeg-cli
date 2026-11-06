@@ -238,6 +238,10 @@ fn a_second_writer_is_refused_while_the_first_holds_the_lock() {
         assert!(said.contains("auth.kdb.lock is locked by another process"), "{how}: {said}");
         assert!(!said.contains("skeg-cli auth command"), "{how}: names a holder: {said}");
         assert_eq!(f.bytes(), before, "{how}");
+        // A child forked by a parallel test holds a copy of this descriptor
+        // until its exec, and with it the lock: release it explicitly.
+        // SAFETY: flock takes no pointers.
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
         drop(lock);
     }
     assert!(f.create("a", "t", "p").status.success());
