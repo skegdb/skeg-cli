@@ -90,7 +90,7 @@ pub fn fetch(addr: &str, login: Option<&Login<'_>>) -> io::Result<ServerStats> {
 /// cannot be reached.
 fn operator_reply(frame: Frame, command: &str) -> io::Result<Frame> {
     match frame {
-        Frame::Error(e) if e.starts_with("ERR admin privileges required") || e.starts_with("NOAUTH") => {
+        Frame::Error(e) if crate::reply_error::denied(&e) => {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
@@ -278,10 +278,13 @@ mod tests {
 
     #[test]
     fn a_refused_operator_command_is_admin_access_not_figures() {
-        let addr = answering(b"-ERR admin privileges required\r\n");
+        let addr = answering(b"-ERR [DENIED] admin privileges required\r\n");
         let err = fetch(&addr, None).expect_err("a refusal is not stats");
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
         assert!(err.to_string().contains("--admin-channel loopback"), "{err}");
+        // The reason text alone decides nothing.
+        let addr = answering(b"-ERR admin privileges required\r\n");
+        assert_eq!(fetch(&addr, None).expect_err("an error is not stats").kind(), io::ErrorKind::Other);
     }
 
     #[test]
