@@ -186,7 +186,9 @@ fn the_durable_path_survives_a_restart() {
     };
 
     // Described before anything could create it: the same incarnation.
-    let after = json(&run(&["index", "describe", "docs", "--json"]));
+    let described = run(&["index", "describe", "docs", "--json"]);
+    assert_eq!(described.status.code(), Some(0), "the index is there after the restart: {}", String::from_utf8_lossy(&described.stderr));
+    let after = json(&described);
     assert_eq!(after["data"]["info"]["incarnation"].as_str(), Some(incarnation.as_str()), "adopted, not created: {after}");
     let get = |id: &str| json(&run(&["vector", "get", "docs", id, "--json"]));
     let three = get("3");
