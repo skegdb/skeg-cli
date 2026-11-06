@@ -234,7 +234,7 @@ fn incr_and_incr_by_keep_the_whole_i64() {
 
 #[test]
 fn incr_refusals_are_rejected_and_a_bad_by_is_usage() {
-    let (addr, _) = peer(vec![r("-ERR increment or decrement would overflow\r\n")]);
+    let (addr, _) = peer(vec![r("-ERR [INTEGER_OVERFLOW] increment or decrement would overflow\r\n")]);
     let o = cli(&addr, &["kv", "incr", "n", "--by", "9223372036854775807", "--json"], None);
     assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(1), Some("rejected")));
     for by in ["x", "9223372036854775808", "1.5", ""] {
@@ -311,7 +311,7 @@ fn vector_get_of_bytes_that_are_not_floats_is_an_unreadable_answer() {
     let o = cli(&addr, &["vector", "get", "idx", "1", "--json"], None);
     assert_eq!(o.status.code(), Some(1));
     assert!(err_json(&o)["error"]["message"].as_str().unwrap().contains("cannot be read"), "{}", String::from_utf8_lossy(&o.stderr));
-    let (addr, _) = peer(vec![r("-ERR vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n")]);
+    let (addr, _) = peer(vec![r("-ERR [NOT_FOUND] vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n")]);
     let o = cli(&addr, &["vector", "get", "idx", "1"], None);
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("not found"));
@@ -363,7 +363,7 @@ fn vector_put_reads_a_row_from_a_file_and_refuses_what_is_not_one_finite_row() {
 
 #[test]
 fn vector_put_refusals_are_rejected_and_a_lost_answer_unknown() {
-    for refusal in ["-ERR vector dim mismatch: index 'idx' expects 8, got 4 (SKEG.VINDEX.INFO idx)\r\n", "-ERR vector has 4 dims, index has 8\r\n", "-ERR tenant vector quota exceeded for tenant 0x00000000000000000000000000000001\r\n"] {
+    for refusal in ["-ERR [DIM_MISMATCH] vector dim mismatch: index 'idx' expects 8, got 4 (SKEG.VINDEX.INFO idx)\r\n", "-ERR vector has 4 dims, index has 8\r\n", "-ERR [QUOTA] tenant vector quota exceeded for tenant 0x00000000000000000000000000000001\r\n"] {
         let (addr, _) = peer(vec![r(refusal)]);
         let o = cli(&addr, &["vector", "put", "idx", "1", "--vector", "[1,2,3,4]", "--json"], None);
         assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(1), Some("rejected")), "{refusal}");
@@ -537,7 +537,7 @@ fn kv_batch_sends_one_command_per_line_never_mset_and_reports_each() {
 #[test]
 fn kv_batch_goes_on_after_a_refusal_and_stops_after_an_unknown() {
     let input = "{\"op\":\"incr\",\"key\":\"k\"}\n{\"op\":\"set\",\"key\":\"a\",\"value\":\"1\"}\n{\"op\":\"set\",\"key\":\"b\",\"value\":\"2\"}\n{\"op\":\"set\",\"key\":\"c\",\"value\":\"3\"}\n";
-    let (addr, rx) = peer(vec![r("-ERR value is not an integer or out of range\r\n"), r("+OK\r\n"), Then::Hang]);
+    let (addr, rx) = peer(vec![r("-ERR [NOT_INTEGER] value is not an integer or out of range\r\n"), r("+OK\r\n"), Then::Hang]);
     let o = cli(&addr, &["kv", "batch", "--from", "-"], Some(input.as_bytes()));
     assert_eq!(o.status.code(), Some(6), "{}", String::from_utf8_lossy(&o.stderr));
     let recs = records(&o);
@@ -547,7 +547,7 @@ fn kv_batch_goes_on_after_a_refusal_and_stops_after_an_unknown() {
     assert_eq!((s["refused"].as_u64(), s["unknown"].as_u64(), s["not_sent"].as_u64(), s["resume_at"].as_u64()), (Some(1), Some(1), Some(1), Some(3)), "{s}");
     assert_eq!(sent(&rx).len(), 3, "nothing after the unknown line");
 
-    let (addr, _) = peer(vec![r("-ERR value is not an integer or out of range\r\n")]);
+    let (addr, _) = peer(vec![r("-ERR [NOT_INTEGER] value is not an integer or out of range\r\n")]);
     assert_eq!(cli(&addr, &["kv", "batch", "--from", "-"], Some(b"{\"op\":\"incr\",\"key\":\"k\"}\n")).status.code(), Some(3));
 }
 
@@ -587,7 +587,7 @@ fn put_line(id: &str, v: &[f32], payload: Option<&str>) -> String {
 #[test]
 fn vector_batch_sends_one_vmset_and_keeps_each_items_outcome_in_order() {
     let input = [put_line("1", &[1.0, 0.0], Some("p1")), put_line(MAX, &[1.0], None), put_line("3", &[0.0, 1.0], None)].concat();
-    let reply = "*3\r\n+OK\r\n-ERR vector dim mismatch: index 'idx' expects 2, got 1 (SKEG.VINDEX.INFO idx)\r\n+OK\r\n";
+    let reply = "*3\r\n+OK\r\n-ERR [DIM_MISMATCH] vector dim mismatch: index 'idx' expects 2, got 1 (SKEG.VINDEX.INFO idx)\r\n+OK\r\n";
     let (addr, rx) = peer(vec![r(reply)]);
     let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
     assert_eq!(o.status.code(), Some(3), "{}", String::from_utf8_lossy(&o.stderr));
@@ -630,7 +630,7 @@ fn vector_batch_stops_after_a_group_with_an_unknown_item() {
 #[test]
 fn a_whole_batch_refusal_refuses_every_line_and_a_wrong_length_is_unknown() {
     let input = [put_line("1", &[1.0], None), put_line("2", &[1.0], None)].concat();
-    let (addr, _) = peer(vec![r("-ERR SKEG.VMSET items: at most 4096, got 4097; send it in smaller pieces\r\n")]);
+    let (addr, _) = peer(vec![r("-ERR [TOO_LARGE] SKEG.VMSET items: at most 4096, got 4097; send it in smaller pieces\r\n")]);
     let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
     assert_eq!((o.status.code(), statuses(&records(&o))), (Some(3), vec!["refused".to_owned(), "refused".to_owned()]));
     let (addr, _) = peer(vec![r("*1\r\n+OK\r\n")]);
@@ -651,7 +651,7 @@ fn a_vector_batch_line_that_vmset_would_change_does_not_parse() {
 #[test]
 fn a_group_refused_whole_does_not_stop_the_next() {
     let input: String = (0..4097).map(|i| put_line(&i.to_string(), &[1.0], None)).collect();
-    let (addr, rx) = peer(vec![r("-ERR SKEG.VMSET items: at most 4096, got 4097; send it in smaller pieces\r\n"), r("*1\r\n+OK\r\n")]);
+    let (addr, rx) = peer(vec![r("-ERR [TOO_LARGE] SKEG.VMSET items: at most 4096, got 4097; send it in smaller pieces\r\n"), r("*1\r\n+OK\r\n")]);
     let o = cli(&addr, &["vector", "batch", "idx", "--from", "-"], Some(input.as_bytes()));
     assert_eq!(o.status.code(), Some(3));
     let s = records(&o);
@@ -796,7 +796,7 @@ const FAULTS: [&str; 5] = [
     "-ERR shard unavailable\r\n",
     "-ERR storage error: disk full\r\n",
     "-ERR storage error: vset failed: entity not found\r\n",
-    "-ERR vindex 'payloads' is registered but cannot be opened\r\n",
+    "-ERR [INDEX_FAULT] storage error: vindex 'payloads' is registered but cannot be opened\r\n",
     "-ERR a text no skeg sends yet\r\n",
 ];
 
@@ -821,11 +821,11 @@ fn a_single_write_answered_with_a_fault_is_unknown() {
 #[test]
 fn refusals_made_before_the_write_stay_refusals() {
     let cases: [(&[&str], &str); 7] = [
-        (&["kv", "incr", "n"], "-ERR increment or decrement would overflow\r\n"),
+        (&["kv", "incr", "n"], "-ERR [INTEGER_OVERFLOW] increment or decrement would overflow\r\n"),
         (&["kv", "set", "k", "--value", "v"], "-BACKPRESSURE out of budget at the write: memory budget: no headroom\r\n"),
-        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"),
-        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR tenant disk quota exceeded: tenant 0x01 may hold 1 bytes, this write needs 1 more\r\n"),
-        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR SKEG.VSET payload bytes: at most 1, got 2; send it in smaller pieces\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR [NOT_FOUND] vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR [QUOTA] tenant disk quota exceeded: tenant 0x01 may hold 1 bytes, this write needs 1 more\r\n"),
+        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR [TOO_LARGE] SKEG.VSET payload bytes: at most 1, got 2; send it in smaller pieces\r\n"),
         (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR vector component 0 must be finite, got NaN\r\n"),
         (&["vector", "delete", "idx", "1"], "-ERR id must be a non-negative u64\r\n"),
     ];

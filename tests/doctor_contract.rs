@@ -56,7 +56,7 @@ fn serve(s: &mut TcpStream, hello: &[u8], stats: &[u8], sent: &std::sync::Mutex<
             "HELLO" => hello,
             "PING" => b"+PONG\r\n",
             "SKEG.STATS" => stats,
-            _ => b"-ERR unknown command\r\n",
+            _ => b"-ERR [UNKNOWN_COMMAND] unknown command\r\n",
         };
         if s.write_all(reply).is_err() {
             return;
@@ -120,8 +120,8 @@ fn nothing_listening_leaves_every_later_section_unavailable() {
 #[test]
 fn a_refused_unsupported_or_misshapen_answer_is_said_as_such() {
     for (what, hello, stats, name, want) in [
-        ("figures refused", HELLO, &b"-ERR admin privileges required\r\n"[..], "authorization", ("unavailable", "permission_denied")),
-        ("command unknown", HELLO, b"-ERR unknown command 'SKEG.STATS'\r\n", "authorization", ("unavailable", "unsupported")),
+        ("figures refused", HELLO, &b"-ERR [DENIED] admin privileges required\r\n"[..], "authorization", ("unavailable", "permission_denied")),
+        ("command unknown", HELLO, b"-ERR [UNKNOWN_COMMAND] unknown command 'SKEG.STATS'\r\n", "authorization", ("unavailable", "unsupported")),
         ("figures misshapen", HELLO, b":1\r\n", "authorization", ("unavailable", "invalid_response")),
         ("no version", b"%1\r\n$6\r\nserver\r\n$4\r\nskeg\r\n", FIGURES, "server", ("problem", "missing_version")),
         ("old peer", b"%2\r\n$6\r\nserver\r\n$4\r\nskeg\r\n$7\r\nversion\r\n$5\r\n0.7.2\r\n", FIGURES, "server", ("problem", "unsupported_version")),

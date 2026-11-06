@@ -599,7 +599,7 @@ impl Session {
 
 /// An error reply that refuses authority rather than reports a failure.
 fn refusal(e: &str) -> bool {
-    e.starts_with("WRONGPASS") || e.starts_with("NOAUTH") || e.starts_with("NOPERM") || e.starts_with("ERR admin privileges required")
+    crate::reply_error::denied(e)
 }
 
 fn kind(f: &Frame) -> &'static str {

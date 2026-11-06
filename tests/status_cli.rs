@@ -76,7 +76,7 @@ fn scripted(hello: &'static [u8], stats: &'static [u8]) -> (String, std::thread:
 #[test]
 fn the_operator_s_figures_refused_leave_the_server_reachable() {
     let dir = tempfile::tempdir().unwrap();
-    let (addr, t) = scripted(HELLO_MAP, b"-ERR admin privileges required\r\n");
+    let (addr, t) = scripted(HELLO_MAP, b"-ERR [DENIED] admin privileges required\r\n");
     let o = cli(&["status", "--addr", &addr, "--json"], dir.path());
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let j = json_out(&o);

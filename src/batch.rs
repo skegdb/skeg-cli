@@ -218,33 +218,7 @@ pub(crate) fn ack_write_ok(f: &Frame) -> Ack {
 }
 
 fn refused_before_write(e: &str) -> bool {
-    const CODES: [&str; 3] = ["BACKPRESSURE ", "CROSSSLOT ", "WRONGTYPE "];
-    const ERR: [&str; 14] = [
-        "wrong number of arguments",
-        "value is not an integer or out of range",
-        "increment or decrement would overflow",
-        "vector dim mismatch:",
-        "vector has ",
-        "vector byte length must be",
-        "vector component ",
-        "id must be ",
-        "name must be ",
-        "SKEG.VSET expected PAYLOAD",
-        "VINDEX name",
-        "tenant vector quota exceeded",
-        "tenant disk quota exceeded",
-        "the key lies in the reserved payload namespace",
-    ];
-    // The reserved-key refusal comes with its ERR doubled.
-    let rest = e.strip_prefix("ERR ").map(|r| r.strip_prefix("ERR ").unwrap_or(r));
-    CODES.iter().any(|c| e.starts_with(c))
-        || crate::status::refused(e)
-        || rest.is_some_and(|r| {
-            ERR.iter().any(|p| r.starts_with(p))
-                || r.ends_with("; send it in smaller pieces")
-                // vindex 'NAME' not found: a name holds no quote.
-                || r.strip_prefix("vindex '").and_then(|x| x.split_once('\'')).is_some_and(|(_, tail)| tail.starts_with(" not found"))
-        })
+    crate::reply_error::refused_before_write(e)
 }
 
 // ── kv batch ─────────────────────────────────────────────────────────

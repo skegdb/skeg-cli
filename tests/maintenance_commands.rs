@@ -42,7 +42,7 @@ fn peer(script: Vec<(&'static str, On)>) -> (String, Arc<Mutex<Vec<Vec<String>>>
                 let args: Vec<String> = a.iter().map(skeg_cli::resp::text).collect();
                 let name = args[0].clone();
                 s2.lock().unwrap().push(args);
-                let on = if name == "HELLO" { On::Reply(HELLO.to_vec()) } else { script.iter().find(|(n, _)| *n == name).map_or(On::Reply(b"-ERR unknown command\r\n".to_vec()), |(_, o)| o.clone()) };
+                let on = if name == "HELLO" { On::Reply(HELLO.to_vec()) } else { script.iter().find(|(n, _)| *n == name).map_or(On::Reply(b"-ERR [UNKNOWN_COMMAND] unknown command\r\n".to_vec()), |(_, o)| o.clone()) };
                 match on {
                     On::Reply(r) => {
                         if s.write_all(&r).is_err() {
@@ -146,7 +146,7 @@ fn reclaim_is_confirmed_for_the_whole_store() {
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let d = data(&o);
     assert_eq!((d["scope"].as_str(), d["bytes_freed"].as_u64()), (Some("store"), Some(4096)), "{d}");
-    let (addr, _) = peer(vec![("SKEG.RECLAIM", On::Reply(b"-ERR admin privileges required\r\n".to_vec()))]);
+    let (addr, _) = peer(vec![("SKEG.RECLAIM", On::Reply(b"-ERR [DENIED] admin privileges required\r\n".to_vec()))]);
     assert_eq!(maintenance(&addr, &["run", "reclaim", "--yes"]).status.code(), Some(5));
 }
 

@@ -82,7 +82,7 @@ fn a_listing_that_cannot_be_read_is_never_an_empty_list() {
         ("a row without its kind", bulk("name=idx dim=8 backend=disk\n"), 1),
         ("a dim that is not a number", bulk("name=idx dim=eight kind=tq2 backend=disk\n"), 1),
         ("an integer", b":3\r\n".to_vec(), 1),
-        ("the operator's refusal", b"-ERR admin privileges required\r\n".to_vec(), 5),
+        ("the operator's refusal", b"-ERR [DENIED] admin privileges required\r\n".to_vec(), 5),
         ("before login", b"-NOAUTH authentication required (server is in strict mode)\r\n".to_vec(), 5),
     ] {
         let o = index(&peer(reply), &["list", "--json"]);
@@ -99,7 +99,7 @@ fn describe_gives_the_server_s_fields_or_says_it_is_absent() {
     let d = json(&o)["data"].clone();
     assert_eq!((d["index"].as_str(), d["info"]["dim"].as_u64(), d["info"]["kind"].as_str()), (Some("idx"), Some(8), Some("tq2")), "{d}");
     assert!(d["info"]["created_at"].is_null() && d["info"]["sample_coverage"].as_f64() == Some(1.0), "{d}");
-    let absent = b"-ERR vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n".to_vec();
+    let absent = b"-ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n".to_vec();
     let o = index(&peer(absent), &["describe", "ghost", "--json"]);
     assert_eq!(o.status.code(), Some(1));
     let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();

@@ -138,7 +138,7 @@ fn ack_delete(n: usize) -> impl Fn(&Frame) -> Ack {
 }
 
 fn refused_before_any_key(e: &str) -> bool {
-    e.contains("reserved payload namespace") || e.contains("wrong number of arguments") || crate::status::refused(e)
+    crate::reply_error::refused_before_write(e)
 }
 
 /// A value as a text line: quoted and escaped, `""` when empty, `base64:`

@@ -25,6 +25,7 @@ pub mod maintenance;
 pub mod output;
 pub mod profile;
 pub mod quota;
+pub mod reply_error;
 mod lock;
 pub mod resp;
 pub mod server;

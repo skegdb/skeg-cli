@@ -164,7 +164,7 @@ fn a_delete_that_stops_after_the_revocation_is_applied_in_part() {
         ("a storage error", b"-ERR storage error: disk full\r\n", 3, None),
         ("its own tenant", b"-ERR an admin cannot delete its own tenant\r\n", 1, Some("rejected")),
         ("nothing changed", b"-ERR identity removal failed, nothing changed: io\r\n", 1, Some("rejected")),
-        ("not the admin", b"-ERR admin privileges required\r\n", 5, Some("rejected")),
+        ("not the admin", b"-ERR [DENIED] admin privileges required\r\n", 5, Some("rejected")),
     ] {
         let (addr, _) = peer(reply);
         let o = tenant(&addr, &["delete", "acme", "--yes"]);

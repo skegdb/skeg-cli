@@ -80,9 +80,9 @@ fn answer_kind(f: &Frame) -> &'static str {
     }
 }
 
-/// A refusal of the operator's figures, as the server words it.
+/// A refusal of the operator's figures: authority, by word or code.
 pub(crate) fn refused(m: &str) -> bool {
-    m.starts_with("ERR admin privileges required") || m.starts_with("NOAUTH") || m.starts_with("NOPERM")
+    crate::reply_error::denied(m)
 }
 
 /// `status`'s data as lines, every value escaped.

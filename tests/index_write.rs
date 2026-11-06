@@ -49,7 +49,7 @@ fn peer(script: Vec<(&'static str, On)>) -> (String, Arc<Mutex<Vec<Vec<String>>>
                 let args: Vec<String> = a.iter().map(skeg_cli::resp::text).collect();
                 let name = args[0].clone();
                 s2.lock().unwrap().push(args);
-                let on = if name == "HELLO" { On::Reply(HELLO.to_vec()) } else { script.iter().find(|(n, _)| *n == name).map_or(On::Reply(b"-ERR unknown command\r\n".to_vec()), |(_, o)| o.clone()) };
+                let on = if name == "HELLO" { On::Reply(HELLO.to_vec()) } else { script.iter().find(|(n, _)| *n == name).map_or(On::Reply(b"-ERR [UNKNOWN_COMMAND] unknown command\r\n".to_vec()), |(_, o)| o.clone()) };
                 match on {
                     On::Reply(r) => {
                         if s.write_all(&r).is_err() {
@@ -118,7 +118,7 @@ fn if_not_exists_never_claims_a_new_index() {
 
 #[test]
 fn a_refused_create_is_refused() {
-    let (addr, _) = peer(vec![("SKEG.VINDEX.CREATE", On::Reply(b"-ERR vindex 'idx' already exists\r\n".to_vec()))]);
+    let (addr, _) = peer(vec![("SKEG.VINDEX.CREATE", On::Reply(b"-ERR [EXISTS] vindex 'idx' already exists\r\n".to_vec()))]);
     let o = index(&addr, &["create", "idx", "--dim", "8", "--backend", "disk", "--json"]);
     assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
     let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
@@ -152,7 +152,7 @@ fn a_drop_is_confirmed_before_it_is_sent() {
 
 #[test]
 fn a_drop_of_an_absent_index_says_so() {
-    let (addr, _) = peer(vec![("SKEG.VINDEX.DROP", On::Reply(b"-ERR vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n".to_vec()))]);
+    let (addr, _) = peer(vec![("SKEG.VINDEX.DROP", On::Reply(b"-ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n".to_vec()))]);
     let o = index(&addr, &["drop", "ghost", "--yes", "--json"]);
     assert_eq!(o.status.code(), Some(1));
     let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();

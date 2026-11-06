@@ -167,7 +167,7 @@ fn authorization(s: &mut Session) -> Value {
     match s.read(&[b"SKEG.STATS".as_slice()]) {
         Err(e) => problem(e.code.name(), e.message),
         Ok(Frame::Error(m)) if crate::status::refused(&m) => unavailable("permission_denied"),
-        Ok(Frame::Error(m)) if m.starts_with("ERR unknown command") => unavailable("unsupported"),
+        Ok(Frame::Error(m)) if crate::reply_error::unknown_command(&m) => unavailable("unsupported"),
         Ok(Frame::Error(_)) => unavailable("error"),
         Ok(f) if crate::status::figures(&f) => ok(json!({"operator_figures": true})),
         Ok(_) => unavailable("invalid_response"),

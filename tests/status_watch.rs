@@ -151,7 +151,7 @@ fn a_slow_or_dropped_server_fails_its_sample_and_the_next_one_recovers() {
 
 #[test]
 fn a_refused_figures_section_is_not_an_unavailable_server() {
-    let (addr, _) = server(|_| OnPing::Answer, b"-ERR admin privileges required\r\n");
+    let (addr, _) = server(|_| OnPing::Answer, b"-ERR [DENIED] admin privileges required\r\n");
     let o = watch(&addr, &["--interval", "100", "--count", "2", "--json"]).output().unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     for s in &records(&o.stdout)[..2] {

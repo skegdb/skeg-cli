@@ -10,26 +10,14 @@ use skeg_resp3::Frame;
 use crate::error::{CliError, ErrorCode};
 use crate::session::{Ack, Session};
 
-/// The refusals that come before anything is applied, by their wording.
-const NOTHING_APPLIED: [&str; 8] = [
-    "ERR admin privileges required",
-    // ERASE in serve mode is refused by the storage layer, before any shard works.
-    "ERR storage error: server is in serve mode",
-    "ERR unknown tenant",
-    "ERR multi-tenant backend not configured",
-    "ERR server is in serve mode",
-    "ERR an admin cannot delete its own tenant",
-    "ERR backend does not support identity removal",
-    "ERR identity removal failed, nothing changed",
-];
-
 /// An error answer to ERASE or DELETE: a refusal before anything was applied,
-/// or a stop part way (run it again to finish).
+/// by its word or code (`reply_error`), or a stop part way (run it again to
+/// finish). An error without a code is a stop part way: it is repeatable.
 fn judge_error(e: &str) -> Ack {
     if e.starts_with("NOTDURABLE") {
         return Ack::Partial(format!("{e}; run it again to finish"));
     }
-    if NOTHING_APPLIED.iter().any(|p| e.starts_with(p)) || crate::status::refused(e) {
+    if crate::reply_error::refused_before_write(e) {
         return Ack::Rejected(e.to_owned());
     }
     Ack::Partial(format!("{e}; part of it may be applied: run it again to finish (it is repeatable)"))

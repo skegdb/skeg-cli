@@ -41,7 +41,7 @@ fn peer(script: Vec<(&'static str, On)>) -> (String, Arc<Mutex<Vec<Vec<String>>>
                 let args: Vec<String> = a.iter().map(skeg_cli::resp::text).collect();
                 let name = args[0].clone();
                 s2.lock().unwrap().push(args);
-                let on = if name == "HELLO" { On::Reply(HELLO.to_vec()) } else { script.iter().find(|(n, _)| *n == name).map_or(On::Reply(b"-ERR unknown command\r\n".to_vec()), |(_, o)| o.clone()) };
+                let on = if name == "HELLO" { On::Reply(HELLO.to_vec()) } else { script.iter().find(|(n, _)| *n == name).map_or(On::Reply(b"-ERR [UNKNOWN_COMMAND] unknown command\r\n".to_vec()), |(_, o)| o.clone()) };
                 match on {
                     On::Reply(r) => {
                         if s.write_all(&r).is_err() {
@@ -98,7 +98,7 @@ fn show_refuses_what_is_not_two_limits() {
         ("past u64", b"*2\r\n$20\r\n18446744073709551616\r\n$1\r\n*\r\n".to_vec(), 1),
         ("integers, not text", b"*2\r\n:1\r\n:2\r\n".to_vec(), 1),
         ("unknown tenant", b"-ERR unknown tenant\r\n".to_vec(), 1),
-        ("not the admin", b"-ERR admin privileges required\r\n".to_vec(), 5),
+        ("not the admin", b"-ERR [DENIED] admin privileges required\r\n".to_vec(), 5),
     ] {
         let (addr, _) = peer(vec![("SKEG.QUOTA.GET", On::Reply(reply))]);
         let o = quota(&addr, &["show", "acme"]);
