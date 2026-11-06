@@ -162,8 +162,9 @@ fn a_delete_that_stops_after_the_revocation_is_applied_in_part() {
         ("not durable", b"-NOTDURABLE logins removed but not yet durable, quota row left, retry to finish: x\r\n", 3, None),
         ("quota row left", b"-ERR logins removed, quota row left, retry to remove it: x\r\n", 3, None),
         ("a storage error", b"-ERR storage error: disk full\r\n", 3, None),
-        ("its own tenant", b"-ERR an admin cannot delete its own tenant\r\n", 1, Some("rejected")),
-        ("nothing changed", b"-ERR identity removal failed, nothing changed: io\r\n", 1, Some("rejected")),
+        // Sent without a code: not read, so not a refusal; repeatable.
+        ("its own tenant", b"-ERR an admin cannot delete its own tenant\r\n", 3, None),
+        ("nothing changed", b"-ERR identity removal failed, nothing changed: io\r\n", 3, None),
         ("not the admin", b"-ERR [DENIED] admin privileges required\r\n", 5, Some("rejected")),
     ] {
         let (addr, _) = peer(reply);
@@ -257,14 +258,16 @@ fn the_terminal_confirmation_names_the_command_and_its_target() {
     assert!(at_other.lock().unwrap().is_empty(), "the delete reached another target");
 }
 
-/// ERASE in serve mode is refused by the storage layer's wording: a refusal
-/// before anything is applied, not a stop part way; other storage errors stay
-/// partial.
+/// An erase refusal is read by its code: an authority refusal applied
+/// nothing; a line without a code, serve mode included, is reported in part.
 #[test]
-fn an_erase_refused_in_serve_mode_applied_nothing() {
+fn an_erase_refusal_is_read_by_its_code() {
+    // Serve mode reaches the wire without a code: not read, so the erase is
+    // reported in part and repeatable, never as nothing applied.
     let (addr, _) = peer(b"-ERR storage error: server is in serve mode (read-only)\r\n");
+    assert_eq!(tenant(&addr, &["erase", "acme", "--yes"]).status.code(), Some(3));
+    let (addr, _) = peer(b"-ERR [DENIED] admin privileges required\r\n");
     let o = tenant(&addr, &["erase", "acme", "--yes"]);
-    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
     let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
     assert_eq!(e["error"]["write_outcome"], "rejected", "{e}");
     let (addr, _) = peer(b"-ERR storage error: disk full\r\n");

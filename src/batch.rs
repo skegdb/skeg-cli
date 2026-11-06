@@ -564,24 +564,26 @@ mod tests {
     }
 
     #[test]
-    fn an_error_is_a_refusal_only_in_a_form_sent_before_writing() {
+    fn an_error_is_a_refusal_only_by_its_word_or_code() {
         for refused in [
-            "ERR vector dim mismatch: index 'x' expects 8, got 4",
-            "ERR vector has 4 dims, index has 8",
-            "ERR tenant vector quota exceeded for tenant 0x01",
-            "ERR vindex 'x' not found; SKEG.VINDEX.LIST lists the indexes you can see",
-            "ERR ERR the key lies in the reserved payload namespace (bytes 16..19 are a payload marker)",
+            "ERR [DIM_MISMATCH] vector dim mismatch: index 'x' expects 8, got 4",
+            "ERR [QUOTA] tenant vector quota exceeded for tenant 0x01",
+            "ERR [NOT_FOUND] vindex 'x' not found; SKEG.VINDEX.LIST lists the indexes you can see",
             "BACKPRESSURE vsearch queue is full",
             "CROSSSLOT Keys in request don't hash to the same slot",
         ] {
             assert!(matches!(write_error(refused), Ack::Rejected(_)), "{refused}");
         }
+        // No code, a fault's code, or a code this build does not know: the
+        // reason is not read, so none of these says nothing was written.
         for unknown in [
+            "ERR vector dim mismatch: index 'x' expects 8, got 4",
+            "ERR vector has 4 dims, index has 8",
+            "ERR ERR the key lies in the reserved payload namespace (bytes 16..19 are a payload marker)",
             "ERR storage: I/O error",
-            "ERR shard unavailable",
-            "ERR storage error: vindex 'payloads' is registered but cannot be opened",
-            "ERR vindex 'x' is held by 2 of 4 shards",
-            "ERR vindex 'not found' tricks",
+            "ERR [STORAGE] shard unavailable",
+            "ERR [INDEX_FAULT] storage error: vindex 'payloads' is registered but cannot be opened",
+            "ERR [A_FUTURE_CODE] x",
             "ERRvector has 4 dims",
         ] {
             assert!(matches!(write_error(unknown), Ack::Uncertain(_)), "{unknown}");

@@ -192,8 +192,10 @@ fn the_durable_path_survives_a_restart() {
     assert_eq!(after["data"]["info"]["incarnation"].as_str(), Some(incarnation.as_str()), "adopted, not created: {after}");
     let get = |id: &str| json(&run(&["vector", "get", "docs", id, "--json"]));
     let three = get("3");
-    let want: Vec<f64> = serde_json::from_str::<Vec<f64>>(&vec_text(7)).unwrap().iter().map(|x| f64::from(*x as f32)).collect();
-    let got: Vec<f64> = three["data"]["vector"].as_array().unwrap_or_else(|| panic!("{three}")).iter().map(|x| x.as_f64().unwrap()).collect();
+    // As f32, which is what is stored: two decimal renderings of one f32 can
+    // parse to different f64s.
+    let want: Vec<f32> = serde_json::from_str::<Vec<f64>>(&vec_text(7)).unwrap().iter().map(|x| *x as f32).collect();
+    let got: Vec<f32> = three["data"]["vector"].as_array().unwrap_or_else(|| panic!("{three}")).iter().map(|x| x.as_f64().unwrap() as f32).collect();
     assert_eq!(got, want, "{three}");
     assert_eq!(get("4")["data"]["found"].as_bool(), Some(false));
     let search = |q: u64, filter: &str| json(&run(&["vector", "search", "docs", "--vector", &vec_text(q), "--k", "10", "--with-payload", "--filter", filter, "--json"]));

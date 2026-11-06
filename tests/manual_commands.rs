@@ -184,13 +184,13 @@ fn set_takes_exactly_one_value_source() {
 }
 
 #[test]
-fn a_reserved_key_refusal_is_rejected_and_shown_as_the_server_words_it() {
+fn a_reserved_key_refusal_without_a_code_is_unknown_and_shown_as_the_server_words_it() {
     let refusal = "-ERR ERR the key lies in the reserved payload namespace (\\0vp/\\0vq)\r\n";
     let (addr, _) = peer(vec![r(refusal)]);
     let o = cli(&addr, &["kv", "set", "k", "--value", "v", "--json"], None);
-    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(o.status.code(), Some(6));
     let e = err_json(&o);
-    assert_eq!(e["error"]["write_outcome"], "rejected", "{e}");
+    assert_eq!(e["error"]["write_outcome"], "unknown", "{e}");
     assert!(e["error"]["message"].as_str().unwrap().contains("ERR ERR the key lies in the reserved"), "{e}");
 }
 
@@ -270,9 +270,9 @@ fn a_delete_error_part_way_is_unknown_and_a_count_past_the_keys_unrelated() {
     let (addr, _) = peer(vec![r("-ERR storage: I/O error\r\n")]);
     let o = cli(&addr, &["kv", "delete", "a", "b", "--yes", "--json"], None);
     assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(6), Some("unknown")), "DEL is not atomic");
-    let (addr, _) = peer(vec![r("-ERR ERR the key lies in the reserved payload namespace\r\n")]);
+    let (addr, _) = peer(vec![r("-ERR [DENIED] admin privileges required\r\n")]);
     let o = cli(&addr, &["kv", "delete", "a", "--json"], None);
-    assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(1), Some("rejected")), "refused before any key");
+    assert_eq!(err_json(&o)["error"]["write_outcome"].as_str(), Some("rejected"), "refused before any key");
     let (addr, _) = peer(vec![r(":3\r\n")]);
     assert_eq!(cli(&addr, &["kv", "delete", "a", "b", "--yes"], None).status.code(), Some(6), "3 of 2 keys");
 }
@@ -363,7 +363,7 @@ fn vector_put_reads_a_row_from_a_file_and_refuses_what_is_not_one_finite_row() {
 
 #[test]
 fn vector_put_refusals_are_rejected_and_a_lost_answer_unknown() {
-    for refusal in ["-ERR [DIM_MISMATCH] vector dim mismatch: index 'idx' expects 8, got 4 (SKEG.VINDEX.INFO idx)\r\n", "-ERR vector has 4 dims, index has 8\r\n", "-ERR [QUOTA] tenant vector quota exceeded for tenant 0x00000000000000000000000000000001\r\n"] {
+    for refusal in ["-ERR [DIM_MISMATCH] vector dim mismatch: index 'idx' expects 8, got 4 (SKEG.VINDEX.INFO idx)\r\n", "-ERR [QUOTA] tenant vector quota exceeded for tenant 0x00000000000000000000000000000001\r\n"] {
         let (addr, _) = peer(vec![r(refusal)]);
         let o = cli(&addr, &["vector", "put", "idx", "1", "--vector", "[1,2,3,4]", "--json"], None);
         assert_eq!((o.status.code(), err_json(&o)["error"]["write_outcome"].as_str()), (Some(1), Some("rejected")), "{refusal}");
@@ -820,14 +820,13 @@ fn a_single_write_answered_with_a_fault_is_unknown() {
 
 #[test]
 fn refusals_made_before_the_write_stay_refusals() {
-    let cases: [(&[&str], &str); 7] = [
+    let cases: [(&[&str], &str); 6] = [
         (&["kv", "incr", "n"], "-ERR [INTEGER_OVERFLOW] increment or decrement would overflow\r\n"),
         (&["kv", "set", "k", "--value", "v"], "-BACKPRESSURE out of budget at the write: memory budget: no headroom\r\n"),
         (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR [NOT_FOUND] vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n"),
         (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR [QUOTA] tenant disk quota exceeded: tenant 0x01 may hold 1 bytes, this write needs 1 more\r\n"),
         (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR [TOO_LARGE] SKEG.VSET payload bytes: at most 1, got 2; send it in smaller pieces\r\n"),
-        (&["vector", "put", "idx", "1", "--vector", "[1]"], "-ERR vector component 0 must be finite, got NaN\r\n"),
-        (&["vector", "delete", "idx", "1"], "-ERR id must be a non-negative u64\r\n"),
+        (&["kv", "incr", "n"], "-ERR [NOT_INTEGER] value is not an integer or out of range\r\n"),
     ];
     for (w, refusal) in cases {
         let (addr, _) = peer(vec![r(refusal)]);

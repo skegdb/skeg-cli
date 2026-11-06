@@ -181,8 +181,11 @@ fn a_job_error_is_not_taken_for_nothing_applied() {
         ("reshard failing in its moves", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], &b"-ERR storage error: shard 3: io error\r\n"[..], 6, Some("unknown")),
         ("reclaim failing part way", "SKEG.RECLAIM", vec!["run", "reclaim", "--yes"], b"-ERR storage error: shard 2: compaction failed\r\n", 6, Some("unknown")),
         ("reshard not durable", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], b"-NOTDURABLE moved but not yet durable\r\n", 3, Some("confirmed")),
-        ("too few vectors", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], b"-ERR storage error: not enough live vectors to train a router: 0\r\n", 1, Some("rejected")),
-        ("no router yet", "SKEG.VINDEX.OVERLAP", vec!["run", "overlap", "idx"], b"-ERR storage error: vindex 'x::idx' has no semantic router; reshard first\r\n", 1, Some("rejected")),
+        // Decided before any effect, but sent without a code: the CLI cannot
+        // tell them from a fault, so it says unknown rather than read them.
+        ("too few vectors", "SKEG.VINDEX.RESHARD", vec!["run", "reshard", "idx"], b"-ERR storage error: not enough live vectors to train a router: 0\r\n", 6, Some("unknown")),
+        ("no router yet", "SKEG.VINDEX.OVERLAP", vec!["run", "overlap", "idx"], b"-ERR storage error: vindex 'x::idx' has no semantic router; reshard first\r\n", 6, Some("unknown")),
+        ("absent index", "SKEG.VINDEX.OVERLAP", vec!["run", "overlap", "idx"], b"-ERR [NOT_FOUND] vindex 'idx' not found; SKEG.VINDEX.LIST lists the indexes you can see\r\n", 1, Some("rejected")),
     ] {
         let (addr, sent) = peer(vec![(name, On::Reply(reply.to_vec()))]);
         let o = maintenance(&addr, &args);
