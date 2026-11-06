@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 #[path = "support/child.rs"]
 mod child;
 
@@ -48,7 +51,7 @@ impl Live {
             .env("SKEG_SHARDS", "4")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(server_log::stderr("live-path"));
         let mut guard = child::Guard::spawn(c);
         let out = guard.child().stdout.take().expect("piped stdout");
         let (tx, rx) = std::sync::mpsc::channel();

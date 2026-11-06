@@ -10,6 +10,9 @@ use std::process::{Command, Output, Stdio};
 use skeg_cli::resp::{self, Conn};
 use skeg_resp3::Frame;
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 const NEEDS: &str = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>";
 const CHEAP: [&str; 6] = ["--argon2-memory-kib", "8", "--argon2-iterations", "1", "--argon2-parallelism", "1"];
 
@@ -85,7 +88,7 @@ impl Live {
         if let Some(a) = auth {
             cmd.args(["--tenant-auth", a.to_str().unwrap(), "--tenant-strict"]);
         }
-        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(server_log::stderr("backup-ops")).spawn().unwrap();
         let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
         let addr = lines
             .by_ref()
@@ -230,7 +233,7 @@ fn create_refuses_a_store_open_for_writing_and_leaves_nothing() {
     let mut ro = Command::new(bin())
         .args(["--data-dir", &d, "--addr", "127.0.0.1:0", "--mode", "serve"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(server_log::stderr("backup-ops-read-only"))
         .spawn()
         .unwrap();
     let mut first = String::new();

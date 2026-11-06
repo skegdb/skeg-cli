@@ -17,6 +17,9 @@ use std::time::Duration;
 use skeg_cli::resp::Conn;
 use skeg_resp3::Frame;
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 #[path = "support/child.rs"]
 mod child;
 
@@ -103,7 +106,7 @@ fn password(dir: &Path, name: &str) -> PathBuf {
 /// A server on `data`, guarded from its spawn, with `extra` flags; its address.
 fn start(data: &Path, extra: &[&str]) -> (child::Guard, String) {
     let mut c = Command::new(server_bin());
-    c.args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0"]).args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0"]).args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(server_log::stderr("ux05-fixtures"));
     let mut guard = child::Guard::spawn(c);
     let out = guard.child().stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

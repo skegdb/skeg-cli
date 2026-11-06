@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 #[path = "support/child.rs"]
 mod child;
 
@@ -137,7 +140,7 @@ fn real_server(dir: &Path) -> (child::Guard, String) {
     c.args(["--data-dir", dir.join("data").to_str().unwrap(), "--addr", "127.0.0.1:0", "--tenant-auth", &s, "--tenant-strict", "--admin-tenant", "ops"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(server_log::stderr("status-cli"));
     let mut guard = child::Guard::spawn(c);
     let out = guard.child().stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

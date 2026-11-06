@@ -11,6 +11,9 @@ use std::sync::mpsc;
 
 use skeg_resp3::Frame;
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 const HELLO: &[u8] = b"%2\r\n$6\r\nserver\r\n$4\r\nskeg\r\n$7\r\nversion\r\n$5\r\n0.8.0\r\n";
 
 /// What a peer does after HELLO, for each command it reads in turn.
@@ -671,7 +674,7 @@ fn live_server(data: &std::path::Path, extra: &[&str]) -> (child::Guard, String)
     use std::io::BufRead;
     let bin = std::env::var_os("SKEG_CLI_TEST_SERVER").expect("needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>");
     let mut c = Command::new(bin);
-    c.args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0"]).args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.args(["--data-dir", data.to_str().unwrap(), "--addr", "127.0.0.1:0"]).args(extra).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(server_log::stderr("manual-commands"));
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("SKEG_") {
             c.env_remove(k);

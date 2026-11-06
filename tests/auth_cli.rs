@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 use skeg_cli::resp::{self, Conn};
 use skeg_tenant::TenantId;
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 /// The cheapest cost Argon2 accepts: these tests hash many times.
 const CHEAP: [&str; 6] = ["--argon2-memory-kib", "8", "--argon2-iterations", "1", "--argon2-parallelism", "1"];
 const SENTINEL: &str = "pw-SENTINEL-5f2c";
@@ -330,7 +333,7 @@ impl Live {
     fn start_cmd(mut command: Command, limit: Duration) -> Result<Self, String> {
         use std::io::BufRead;
         use std::sync::mpsc::RecvTimeoutError;
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(server_log::stderr("auth-cli"));
         let deadline = Instant::now() + limit;
         let mut guard = child::Guard::spawn(command);
         let pid = guard.child().id();

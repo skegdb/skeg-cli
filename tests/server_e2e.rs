@@ -12,6 +12,9 @@ use skeg_cli::server::{Server, ServerSpec};
 use skeg_cli::{BuildOptions, build_index, build_index_from};
 use skeg_resp3::Frame;
 
+#[path = "support/server_log.rs"]
+mod server_log;
+
 const NEEDS: &str = "needs SKEG_CLI_TEST_SERVER=<skeg 0.8 binary>";
 
 fn server_bin() -> PathBuf {
@@ -302,7 +305,7 @@ impl LiveServer {
             .args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(server_log::stderr("server-e2e"))
             .spawn()
             .unwrap();
         let out = child.stdout.take().unwrap();
