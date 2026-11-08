@@ -1,0 +1,65 @@
+{"as":"tenant","case":"get absent","command":["GET","k"],"reply":"null"}
+{"as":"tenant","case":"set","command":["SET","k","v"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"get","command":["GET","k"],"reply":{"bulk":"v"}}
+{"as":"tenant","case":"set empty","command":["SET","e",""],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"get empty","command":["GET","e"],"reply":{"bulk":""}}
+{"as":"tenant","case":"append","command":["APPEND","k","ab"],"reply":{"integer":3}}
+{"as":"tenant","case":"append absent","command":["APPEND","fresh","ab"],"reply":{"integer":2}}
+{"as":"tenant","case":"incr absent","command":["INCR","n"],"reply":{"integer":1}}
+{"as":"tenant","case":"incrby","command":["INCRBY","n","41"],"reply":{"integer":42}}
+{"as":"tenant","case":"decrby","command":["DECRBY","n","2"],"reply":{"integer":40}}
+{"as":"tenant","case":"incrby overflow","command":["INCRBY","n","9223372036854775807"],"reply":{"error":"ERR [INTEGER_OVERFLOW] increment or decrement would overflow"}}
+{"as":"tenant","case":"incrby not a number","command":["INCRBY","n","x"],"reply":{"error":"ERR [SYNTAX] value is not an integer or out of range"}}
+{"as":"tenant","case":"incr not integer value","command":["INCR","k"],"reply":{"error":"ERR [NOT_INTEGER] value is not an integer or out of range"}}
+{"as":"tenant","case":"exists","command":["EXISTS","k","e","ghost"],"reply":{"integer":2}}
+{"as":"tenant","case":"mget","command":["MGET","k","ghost","e"],"reply":{"array":[{"bulk":"vab"},"null",{"bulk":""}]}}
+{"as":"tenant","case":"mset one key","command":["MSET","m1","1"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"mset many keys","command":["MSET","m1","1","m2","2","m3","3","m4","4","m5","5","m6","6","m7","7","m8","8"],"reply":{"error":"CROSSSLOT Keys in request don't hash to the same slot"}}
+{"as":"tenant","case":"mset hash tag","command":["MSET","{t}a","1","{t}b","2"],"reply":{"error":"CROSSSLOT Keys in request don't hash to the same slot"}}
+{"as":"tenant","case":"del","command":["DEL","k","e","ghost"],"reply":{"integer":2}}
+{"as":"tenant","case":"del absent","command":["DEL","ghost"],"reply":{"integer":0}}
+{"as":"tenant","case":"set binary","command":["SET","b","(00 ff fe)"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"get binary","command":["GET","b"],"reply":{"bulk_hex":"00fffe"}}
+{"as":"tenant","case":"set reserved key","command":["SET","(00)vpx","1"],"reply":{"error":"ERR [INVALID] ERR the key lies in the reserved payload namespace (bytes 16..19 are a payload marker): no KV command writes or deletes it"}}
+{"as":"tenant","case":"get reserved key","command":["GET","(00)vpx"],"reply":"null"}
+{"as":"tenant","case":"create","command":["SKEG.VINDEX.CREATE","v","4","KIND","tq2","BACKEND","disk","PERSISTENCE","durable"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"vset","command":["SKEG.VSET","v","1","[1,0,0,0]"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"vset u64 max","command":["SKEG.VSET","v","u64::MAX","[0,1,0,0]"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"vset id 2^64","command":["SKEG.VSET","v","2^64","[1,0,0,0]"],"reply":{"error":"ERR id must be a non-negative u64"}}
+{"as":"tenant","case":"vset id negative","command":["SKEG.VSET","v","-1","[1,0,0,0]"],"reply":{"error":"ERR id must be a non-negative u64"}}
+{"as":"tenant","case":"vset wrong dim","command":["SKEG.VSET","v","3","[1,2,3]"],"reply":{"error":"ERR [DIM_MISMATCH] vector dim mismatch: index 'v' expects 4, got 3 (SKEG.VINDEX.INFO v)"}}
+{"as":"tenant","case":"vset 7 bytes","command":["SKEG.VSET","v","3","(7 bytes)"],"reply":{"error":"ERR vector byte length must be a multiple of 4 (f32 LE)"}}
+{"as":"tenant","case":"vset nan","command":["SKEG.VSET","v","3","[NaN,0,0,0]"],"reply":{"error":"ERR [INVALID] vector component 0 must be finite, got NaN"}}
+{"as":"tenant","case":"vset absent index","command":["SKEG.VSET","ghost","1","[1,0,0,0]"],"reply":{"error":"ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see"}}
+{"as":"tenant","case":"vset payload","command":["SKEG.VSET","v","4","[1,0,0,0]","PAYLOAD","lang=en n=3"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"vset empty payload","command":["SKEG.VSET","v","5","[0,1,0,0]","PAYLOAD",""],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"vset overwrite, no payload","command":["SKEG.VSET","v","4","[1,0,0,0]"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"vget","command":["SKEG.VGET","v","1"],"reply":{"bulk_hex":"0000803f000000000000000000000000"}}
+{"as":"tenant","case":"vget u64 max","command":["SKEG.VGET","v","u64::MAX"],"reply":{"bulk_hex":"000000000000803f0000000000000000"}}
+{"as":"tenant","case":"vget absent id","command":["SKEG.VGET","v","99"],"reply":"null"}
+{"as":"tenant","case":"vget absent index","command":["SKEG.VGET","ghost","1"],"reply":{"error":"ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see"}}
+{"as":"tenant","case":"vmset mixed","command":["SKEG.VMSET","v","6 [1,0,0,0] ''","7 [1] ''","8 [0,1,0,0] lang=it"],"reply":{"array":[{"simple":"OK"},{"error":"ERR [DIM_MISMATCH] vector dim mismatch: index 'v' expects 4, got 1 (SKEG.VINDEX.INFO v)"},{"simple":"OK"}]}}
+{"as":"tenant","case":"vmset bad id","command":["SKEG.VMSET","v","9 [1,0,0,0] ''","x [1,0,0,0] ''"],"reply":{"error":"ERR id must be a non-negative u64"}}
+{"as":"tenant","case":"vmset bad length","command":["SKEG.VMSET","v","9 [1,0,0,0] ''","10 (5 bytes) ''"],"reply":{"error":"ERR vector byte length must be a multiple of 4 (f32 LE)"}}
+{"as":"tenant","case":"vmset absent index","command":["SKEG.VMSET","ghost","1 [1,0,0,0] ''"],"reply":{"array":[{"error":"ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see"}]}}
+{"as":"tenant","case":"vsearch","command":["SKEG.VSEARCH","v","3","0","[1,0,0,0]"],"reply":{"array":[{"bulk":"4"},{"double":1.0},{"bulk":"6"},{"double":1.0},{"bulk":"1"},{"double":1.0}]}}
+{"as":"tenant","case":"vsearch withpayload","command":["SKEG.VSEARCH","v","10","0","[1,0,0,0]","WITHPAYLOAD"],"reply":{"array":[{"bulk":"4"},{"double":1.0},{"bulk":"lang=en n=3"},{"bulk":"6"},{"double":1.0},"null",{"bulk":"1"},{"double":1.0},"null",{"bulk":"18446744073709551615"},{"double":0.0},"null",{"bulk":"5"},{"double":0.0},{"bulk":""},{"bulk":"8"},{"double":0.0},{"bulk":"lang=it"}]}}
+{"as":"tenant","case":"vsearch filter","command":["SKEG.VSEARCH","v","10","0","[1,0,0,0]","FILTER","lang=en"],"reply":{"array":[{"bulk":"4"},{"double":1.0}]}}
+{"as":"tenant","case":"vsearch bad filter","command":["SKEG.VSEARCH","v","10","0","[1,0,0,0]","FILTER","lang=("],"reply":{"error":"ERR bad FILTER: expected a value, got '('"}}
+{"as":"tenant","case":"vsearch k 0","command":["SKEG.VSEARCH","v","0","0","[1,0,0,0]"],"reply":{"array":[]}}
+{"as":"tenant","case":"vsearch wrong dim","command":["SKEG.VSEARCH","v","3","0","[1]"],"reply":{"error":"ERR [DIM_MISMATCH] vector dim mismatch: index 'v' expects 4, got 1 (SKEG.VINDEX.INFO v)"}}
+{"as":"tenant","case":"vsearch absent index","command":["SKEG.VSEARCH","ghost","3","0","[1,0,0,0]"],"reply":{"error":"ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see"}}
+{"as":"tenant","case":"vdel","command":["SKEG.VDEL","v","1"],"reply":{"integer":1}}
+{"as":"tenant","case":"vdel again","command":["SKEG.VDEL","v","1"],"reply":{"integer":0}}
+{"as":"tenant","case":"vdel absent index","command":["SKEG.VDEL","ghost","1"],"reply":{"error":"ERR [NOT_FOUND] vindex 'ghost' not found; SKEG.VINDEX.LIST lists the indexes you can see"}}
+{"as":"tenant","case":"vsearch explain","command":["SKEG.VSEARCH","v","3","0","[1,0,0,0]","EXPLAIN"],"reply":{"array":[{"array":[{"bulk":"4"},{"double":1.0},{"bulk":"6"},{"double":1.0},{"bulk":"18446744073709551615"},{"double":0.0}]},{"varies":"bulk"}]}}
+{"as":"tenant","case":"create for placement","command":["SKEG.VINDEX.CREATE","pos","8","KIND","tq2","BACKEND","disk","PERSISTENCE","durable"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"reshard","command":["SKEG.VINDEX.RESHARD","pos"],"reply":{"integer":56}}
+{"as":"tenant","case":"resharded: vset wrong dim","command":["SKEG.VSET","pos","100","[1,0,0,0]"],"reply":{"error":"ERR [INVALID] vector has 4 dims, index has 8"}}
+{"as":"tenant","case":"resharded: vsearch wrong dim","command":["SKEG.VSEARCH","pos","3","0","[1,0,0,0]"],"reply":{"error":"ERR [DIM_MISMATCH] vector dim mismatch: index 'pos' expects 8, got 4 (SKEG.VINDEX.INFO pos)"}}
+{"as":"admin","case":"quota set vectors","command":["SKEG.QUOTA.SET","acme","1","*"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"over vector quota: vset","command":["SKEG.VSET","v","50","[1,0,0,0]"],"reply":{"error":"ERR [QUOTA] tenant vector quota exceeded: tenant 0xcba5047572813a7aa1559c4b55aba488 may hold 1 vectors"}}
+{"as":"tenant","case":"over vector quota: vmset","command":["SKEG.VMSET","v","51 [1,0,0,0] ''"],"reply":{"array":[{"error":"ERR [QUOTA] tenant vector quota exceeded: tenant 0xcba5047572813a7aa1559c4b55aba488 may hold 1 vectors"}]}}
+{"as":"admin","case":"quota set disk","command":["SKEG.QUOTA.SET","acme","*","1"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"over disk quota: vset","command":["SKEG.VSET","v","52","[1,0,0,0]"],"reply":{"simple":"OK"}}
+{"as":"tenant","case":"over disk quota: set","command":["SET","q","v"],"reply":{"error":"ERR [QUOTA] tenant disk quota exceeded: tenant 0xcba5047572813a7aa1559c4b55aba488 may hold 1 bytes, this write needs 1 more"}}
