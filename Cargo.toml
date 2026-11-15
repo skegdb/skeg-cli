@@ -10,6 +10,8 @@ authors = ["skeg contributors"]
 description = "Command-line tool for skeg (dataset load, store inspect, server stats, auth, backup)"
 keywords = ["vector-database", "skeg", "cli"]
 categories = ["command-line-utilities"]
+# Maintainer tooling (Kani runner), not part of the crate a user installs.
+exclude = ["scripts/"]
 
 [lib]
 name = "skeg_cli"
