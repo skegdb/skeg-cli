@@ -17,32 +17,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # aarch64 only. skeg-cli links skeg-vector which carries the
-        # NEON SIMD kernels; x86_64 would compile via scalar fallback.
         include:
           - target: aarch64-apple-darwin
             runner: macos-latest
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-latest
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable 2026-11-15
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-      - run: |
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-gnu" ]; then
-            sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-          fi
-          cargo build --release --target ${{ matrix.target }} --bin skeg-cli --locked
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --target ${{ matrix.target }} --bin skeg-cli --locked
       - run: |
           cd target/${{ matrix.target }}/release
           NAME="skeg-cli-${{ github.ref_name }}-${{ matrix.target }}"
           tar -czf "${NAME}.tar.gz" skeg-cli
           shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
             target/${{ matrix.target }}/release/skeg-cli-*.tar.gz

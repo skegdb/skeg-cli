@@ -1,15 +1,17 @@
 [package]
 name = "skeg-cli"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/skegdb/skeg-cli"
 homepage = "https://github.com/skegdb/skeg-cli"
 authors = ["skeg contributors"]
-description = "Command-line tool for skeg (offline index build, data-dir inspect, server stats)"
+description = "Command-line tool for skeg (dataset load, store inspect, server stats, auth, backup)"
 keywords = ["vector-database", "skeg", "cli"]
 categories = ["command-line-utilities"]
+# Maintainer tooling (Kani runner), not part of the crate a user installs.
+exclude = ["scripts/"]
 
 [lib]
 name = "skeg_cli"
@@ -20,13 +22,37 @@ name = "skeg-cli"
 path = "src/main.rs"
 
 [dependencies]
-skeg-vector = "0.1.1"
-skeg-resp3 = "0.1.1"
+skeg-resp3 = "0.3.0"
+skeg-tenant = "0.1.4"
+crc32c = "0.6"
 bytes = "1"
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+proptest = "1"
+
+# Hashing and compression stay fast in test builds: a store's preallocated
+# segments are gigabytes of zeros to hash.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.zstd-sys]
+opt-level = 3
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+[[test]]
+name = "fake_server"
+harness = false
 
 [lints.clippy]
 uninlined_format_args = "allow"
-manual_is_multiple_of = "allow"

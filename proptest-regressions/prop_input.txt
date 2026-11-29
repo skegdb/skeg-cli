@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 418bec62eece0730801b6a2fdaac00b374ec3eb6c00af8ea7ec57606e4ca8b54 # shrinks to c = ((2, 0), "<f4", false, "(0, 0)", 0)
+cc ac3aa451538ca6c2022ed1446e2a363a6a17e0267be46888a15fb634379bdcff # shrinks to i = Fbin { n: 4294967295, dim: 1, values: 0, cut: None }
+cc 66b9a8ec9bf5a908a8a746191228552a9d39a8620a06fd32a71f18f8c2b7dc22 # shrinks to i = Fbin { n: 4294967295, dim: 1, values: 0, cut: None }
+cc 68aca8859ddfeba75dabf1bd647f73444f65013ace01e586cb9d114be15402b4 # shrinks to i = Fbin { n: 1, dim: 1, values: 1, cut: None }
+cc 5d1b7681e765cc742d8057d63a6e91eabba372db0e3a0fc71ef565053e631f0b # shrinks to c = ((1, 0), "<f4", false, "(, 4294967295, 0)", 0)

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9a354a1c231fc7b6ffbb551e2b2c9588b405ec0f7354b577c765e7ebe8617359 # shrinks to prefix = ["auth", "init"], tail = ["-zqaA=A=0"], env = None
+cc c6a5ac79229c542050cf032a98dffebeffaf0a0e194a513dce679b0e31c05f36 # shrinks to args = ["auth", "init", "--store", "zqAA0Aa00A", "--admin-user", "zqAAA0A0AA", "--admin-tenant", "zq00 ¡", "--password-file", "zqpwfile"], at = Index(3074457345618258603), how = Bare, s = "pwaAA00AaAA0", env = None
+cc e55d3a3e0ba4e3c38b6886a541bb002014d0f306d568f9ea54e4e436475d02bc # shrinks to prefix = ["auth", "user", "create"], tail = ["--store", "zq0a0A0A00", "--store", "zq0a0AAAaa", "--store", "zqaAAA0000", "--store", "zqA0AA00a0"], at = Index(5270498306774157605), how = Joined("--json"), s = "pwAA00AA0aaA", env = None

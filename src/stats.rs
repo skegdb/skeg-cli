@@ -1,21 +1,16 @@
-//! Minimal RESP3 client for the `skeg-cli stats` subcommand.
+//! `stats`: live counters from a running server.
 //!
-//! Connects to a running `skeg-resp3` server, runs `HELLO 3`,
-//! `SKEG.STATS`, `SKEG.SHARDS`, and `SKEG.VINDEX.LIST`, and parses the
-//! responses into the structs below. No persistent connection, no
-//! pipelining: open, query, close. This is the read-only "what's the
-//! server doing right now" path; for live dashboards use `skeg-top`.
+//! Runs `HELLO 3` (with `AUTH` when a login is given), `SKEG.STATS`,
+//! `SKEG.SHARDS` and `SKEG.VINDEX.LIST` on one connection, then closes it.
 
 use std::fmt;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::io;
 use std::time::Duration;
 
-use bytes::BytesMut;
-use skeg_resp3::{Frame, ProtoVersion, encode_frame, parse_frame};
+use skeg_resp3::Frame;
 
-const READ_CAP: usize = 64 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+use crate::resp::{self, Conn};
+
 const RW_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Server-side info gathered from `HELLO 3`.
@@ -60,20 +55,29 @@ pub struct ServerStats {
     pub vindexes: Vec<(String, u32)>,
 }
 
-/// Connect to `addr` (e.g. `127.0.0.1:6379`), gather server stats, and
-/// return them. The TCP connection is closed before this returns.
+/// A login for `HELLO 3 AUTH`.
+pub struct Login<'a> {
+    pub user: &'a str,
+    pub password: &'a [u8],
+}
+
+/// Connect to `addr` (e.g. `127.0.0.1:6379`), log in when `login` is given,
+/// gather the stats and close the connection.
 ///
 /// # Errors
 ///
-/// Returns an error if the connection fails, a read times out, the
-/// server returns a `-ERR` frame for `HELLO 3`, or a response cannot
-/// be parsed.
-pub fn fetch(addr: &str) -> io::Result<ServerStats> {
-    let mut sock = open(addr)?;
-    let info = do_hello(&mut sock)?;
-    let aggregate = parse_aggregate(&do_call(&mut sock, &["SKEG.STATS"])?);
-    let shards = parse_shards(&do_call(&mut sock, &["SKEG.SHARDS"])?);
-    let vindexes = parse_vindexes(&do_call(&mut sock, &["SKEG.VINDEX.LIST"])?);
+/// The connection fails or times out, the login or `HELLO` is refused (never
+/// retried anonymously), an operator command is refused
+/// (`PermissionDenied`), or a reply is malformed.
+pub fn fetch(addr: &str, login: Option<&Login<'_>>) -> io::Result<ServerStats> {
+    let mut conn = Conn::open(addr, RW_TIMEOUT)?;
+    let info = do_hello(&mut conn, login)?;
+    let aggregate = parse_aggregate(&operator_reply(conn.call(&["SKEG.STATS"])?, "SKEG.STATS")?);
+    let shards = parse_shards(&operator_reply(
+        conn.call(&["SKEG.SHARDS"])?,
+        "SKEG.SHARDS",
+    )?);
+    let vindexes = parse_vindexes(&conn.ok("SKEG.VINDEX.LIST", &["SKEG.VINDEX.LIST"])?);
     Ok(ServerStats {
         info,
         aggregate,
@@ -82,97 +86,60 @@ pub fn fetch(addr: &str) -> io::Result<ServerStats> {
     })
 }
 
-fn open(addr: &str) -> io::Result<TcpStream> {
-    let socket_addr = addr.parse().map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("bad address {addr:?}: {e}"),
-        )
-    })?;
-    let sock = TcpStream::connect_timeout(&socket_addr, CONNECT_TIMEOUT)?;
-    sock.set_read_timeout(Some(RW_TIMEOUT))?;
-    sock.set_write_timeout(Some(RW_TIMEOUT))?;
-    Ok(sock)
+/// The store-wide figures are the server's operator's: a server answers
+/// them to its backend's admin, or - without a backend - to a loopback peer
+/// when started with `--admin-channel loopback`. Any other caller gets a
+/// refusal, which is not data: `PermissionDenied`, apart from a server that
+/// cannot be reached.
+fn operator_reply(frame: Frame, command: &str) -> io::Result<Frame> {
+    match frame {
+        Frame::Error(e) if crate::reply_error::denied(&e) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{command}: admin access required ({e}); start the server with \
+                     --admin-channel loopback, or connect as its tenant backend's admin"
+            ),
+        )),
+        Frame::Error(e) => Err(io::Error::other(format!("{command}: {e}"))),
+        other => Ok(other),
+    }
 }
 
-fn do_hello(sock: &mut TcpStream) -> io::Result<ServerInfo> {
-    let frame = do_call(sock, &["HELLO", "3"])?;
+fn do_hello(conn: &mut Conn, login: Option<&Login<'_>>) -> io::Result<ServerInfo> {
+    let mut args: Vec<&[u8]> = vec![b"HELLO", b"3"];
+    if let Some(l) = login {
+        args.extend([b"AUTH".as_slice(), l.user.as_bytes(), l.password]);
+    }
+    let frame = conn.call(&args)?;
     let map = match &frame {
         Frame::Map(m) => m,
-        Frame::Error(e) => {
-            return Err(io::Error::other(format!("HELLO failed: {e}")));
+        Frame::Error(e) if login.is_some() => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("login refused: {e}"),
+            ));
         }
+        Frame::Error(e) => return Err(io::Error::other(format!("HELLO failed: {e}"))),
         _ => return Err(io::Error::other("HELLO returned a non-map frame")),
     };
     let mut version = String::new();
     let mut mode = String::new();
     for (k, v) in map {
-        let key = frame_as_string(k);
-        let val = frame_as_string(v);
-        match key.as_str() {
-            "version" => version = val,
-            "mode" => mode = val,
+        match resp::text(k).as_str() {
+            "version" => version = resp::text(v),
+            "mode" => mode = resp::text(v),
             _ => {}
         }
     }
     Ok(ServerInfo { version, mode })
 }
 
-/// Send one command (an array of bulk strings) and read one response
-/// frame. The server is expected to answer exactly one frame; extra
-/// bytes left in the socket are discarded by the next `do_call`.
-fn do_call(sock: &mut TcpStream, args: &[&str]) -> io::Result<Frame> {
-    let req = Frame::Array(
-        args.iter()
-            .map(|a| Frame::Bulk(a.as_bytes().to_vec().into()))
-            .collect(),
-    );
-    let mut buf = BytesMut::new();
-    encode_frame(&req, ProtoVersion::Resp3, &mut buf);
-    sock.write_all(&buf)?;
-    read_one_frame(sock)
-}
-
-fn read_one_frame(sock: &mut TcpStream) -> io::Result<Frame> {
-    let mut buf = BytesMut::with_capacity(READ_CAP);
-    let mut tmp = [0u8; 4096];
-    loop {
-        match parse_frame(&buf) {
-            Ok(Some((frame, _consumed))) => return Ok(frame),
-            Ok(None) => {
-                let n = sock.read(&mut tmp)?;
-                if n == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "server closed the connection mid-frame",
-                    ));
-                }
-                buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e) => return Err(io::Error::other(format!("RESP3 parse error: {e}"))),
-        }
-    }
-}
-
-/// Convert a frame into a string, mirroring how `redis-cli` prints
-/// scalars. Frames that are not naturally a string yield an empty
-/// string; the caller decides whether that is an error.
-fn frame_as_string(f: &Frame) -> String {
-    match f {
-        Frame::Simple(s) => s.clone(),
-        Frame::Bulk(b) => String::from_utf8_lossy(b).into_owned(),
-        Frame::Verbatim { data, .. } => String::from_utf8_lossy(data).into_owned(),
-        Frame::Integer(i) => i.to_string(),
-        Frame::Double(d) => d.to_string(),
-        Frame::Boolean(b) => b.to_string(),
-        _ => String::new(),
-    }
-}
-
+/// The aggregate counters are the first line of `SKEG.STATS`; the metrics
+/// exposition that follows is not parsed.
 fn parse_aggregate(frame: &Frame) -> AggregateStats {
-    let s = frame_as_string(frame);
+    let s = resp::text(frame);
     let mut out = AggregateStats::default();
-    apply_kv_pairs(&s, |key, value| match key {
+    apply_kv_pairs(s.lines().next().unwrap_or(""), |key, value| match key {
         "cache_bytes" => out.cache_bytes = value,
         "evictions" => out.evictions = value,
         "n_keys" => out.n_keys = value,
@@ -184,7 +151,7 @@ fn parse_aggregate(frame: &Frame) -> AggregateStats {
 
 /// Parse the multi-line `SKEG.SHARDS` output, one line per shard.
 fn parse_shards(frame: &Frame) -> Vec<ShardStats> {
-    let s = frame_as_string(frame);
+    let s = resp::text(frame);
     let mut out = Vec::new();
     for line in s.lines() {
         if line.is_empty() {
@@ -211,7 +178,7 @@ fn parse_shards(frame: &Frame) -> Vec<ShardStats> {
 /// `name=<n> dim=<d> kind=<k> backend=<b> n_vectors=<v>` line per
 /// index; we keep only `(name, dim)` for the summary.
 fn parse_vindexes(frame: &Frame) -> Vec<(String, u32)> {
-    let s = frame_as_string(frame);
+    let s = resp::text(frame);
     let mut out = Vec::new();
     for line in s.lines() {
         if line.is_empty() {
@@ -293,6 +260,70 @@ impl fmt::Display for ServerStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+
+    /// A server that answers HELLO 3 and then `reply` to every command.
+    fn answering(reply: &'static [u8]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).unwrap();
+            s.write_all(b"%2\r\n+version\r\n+0.8.0\r\n+mode\r\n+standalone\r\n")
+                .unwrap();
+            while s.read(&mut buf).map(|n| n > 0).unwrap_or(false) {
+                if s.write_all(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn a_refused_operator_command_is_admin_access_not_figures() {
+        let addr = answering(b"-ERR [DENIED] admin privileges required\r\n");
+        let err = fetch(&addr, None).expect_err("a refusal is not stats");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(
+            err.to_string().contains("--admin-channel loopback"),
+            "{err}"
+        );
+        // The reason text alone decides nothing.
+        let addr = answering(b"-ERR admin privileges required\r\n");
+        assert_eq!(
+            fetch(&addr, None)
+                .expect_err("an error is not stats")
+                .kind(),
+            io::ErrorKind::Other
+        );
+    }
+
+    #[test]
+    fn another_error_is_not_a_permission_and_an_absent_server_is_unreachable() {
+        let addr = answering(b"-ERR something else\r\n");
+        let err = fetch(&addr, None).expect_err("an error is not stats");
+        assert_ne!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let err = fetch(&free, None).expect_err("nobody listens");
+        assert_ne!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    }
+
+    #[test]
+    fn aggregate_reads_the_first_line_only() {
+        let f = Frame::Bulk(
+            "cache_bytes=1 evictions=0 n_keys=2 budget=3\n\nn_keys=99\n"
+                .as_bytes()
+                .to_vec()
+                .into(),
+        );
+        assert_eq!(parse_aggregate(&f).n_keys, 2);
+    }
 
     #[test]
     fn aggregate_parses_known_keys_ignores_unknown() {

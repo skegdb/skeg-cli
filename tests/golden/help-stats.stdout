@@ -1,0 +1,16 @@
+skeg-cli stats - fetch live stats from a running server
+
+USAGE:
+    skeg-cli stats <HOST:PORT> [--user <USER> (--password-file <FILE> | --password-stdin)]
+
+Connects over RESP3 to <HOST:PORT> (skeg's default is 127.0.0.1:6379),
+runs HELLO 3 (with AUTH when --user is given), SKEG.STATS, SKEG.SHARDS
+and SKEG.VINDEX.LIST, and prints the result. Read-only; the connection
+is closed before exit. A refused login is an error, never retried
+anonymously. The password follows the rules of 'skeg-cli auth --help'.
+
+SKEG.STATS and SKEG.SHARDS are the operator's: a server without
+--tenant-auth answers them only when started with --admin-channel
+loopback (to a client on a loopback address); one with --tenant-auth only
+to its admin tenant. A refusal is reported as admin access required,
+apart from a server that cannot be reached.
