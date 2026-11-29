@@ -41,7 +41,10 @@ pub struct InspectReport {
 /// in the error), or a reply is malformed.
 pub fn inspect(data_dir: &Path, server: &ServerSpec) -> io::Result<InspectReport> {
     if !std::fs::metadata(data_dir)?.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a directory", data_dir.display())));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a directory", data_dir.display()),
+        ));
     }
     let srv = Server::start(server, data_dir, true)?;
     let mut conn = srv.connect()?;
@@ -63,15 +66,32 @@ fn list_indexes(conn: &mut Conn) -> io::Result<Vec<IndexReport>> {
     for line in listing.lines().filter(|l| !l.trim().is_empty()) {
         let get = |key: &str| {
             line.split_whitespace()
-                .find_map(|t| t.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("SKEG.VINDEX.LIST: no {key} in {line:?}")))
+                .find_map(|t| {
+                    t.split_once('=')
+                        .filter(|(k, _)| *k == key)
+                        .map(|(_, v)| v.to_owned())
+                })
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("SKEG.VINDEX.LIST: no {key} in {line:?}"),
+                    )
+                })
         };
         let num = |key: &str| {
-            get(key)?.parse::<u64>().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("SKEG.VINDEX.LIST: bad {key} in {line:?}")))
+            get(key)?.parse::<u64>().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("SKEG.VINDEX.LIST: bad {key} in {line:?}"),
+                )
+            })
         };
         let name = get("name")?;
         let info = conn.ok("SKEG.VINDEX.INFO", &["SKEG.VINDEX.INFO", name.as_str()])?;
-        let bytes_disk = resp::field(&info, "bytes_disk").map(resp::text).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let bytes_disk = resp::field(&info, "bytes_disk")
+            .map(resp::text)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         out.push(IndexReport {
             dim: num("dim")?,
             kind: get("kind")?,
@@ -145,7 +165,11 @@ fn human_bytes(n: u64) -> String {
         v /= 1024.0;
         u += 1;
     }
-    if u == 0 { format!("{n} B") } else { format!("{v:.2} {}", UNITS[u]) }
+    if u == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.2} {}", UNITS[u])
+    }
 }
 
 #[cfg(test)]
@@ -163,7 +187,9 @@ mod tests {
     #[test]
     fn a_missing_directory_is_an_error_before_any_server() {
         let dir = tempfile::tempdir().unwrap();
-        let spec = ServerSpec { bin: dir.path().join("never-started") };
+        let spec = ServerSpec {
+            bin: dir.path().join("never-started"),
+        };
         let err = inspect(&dir.path().join("absent"), &spec).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
     }

@@ -214,7 +214,9 @@ impl Input {
 /// starting it only once the input has passed every check.
 fn no_server(dir: &std::path::Path) -> BuildOptions {
     BuildOptions {
-        server: ServerSpec { bin: dir.join("no-such-skeg") },
+        server: ServerSpec {
+            bin: dir.join("no-such-skeg"),
+        },
         ..BuildOptions::default()
     }
 }
@@ -260,12 +262,21 @@ fn check(input: &Input) -> Result<(), TestCaseError> {
     let out = dir.path().join("out");
     let (built, peak) = largest(|| build_index(&path, &out, "p", &no_server(dir.path())));
     let err = built.expect_err("no server to build with");
-    prop_assert!(peak <= bound, "a refused build allocated {peak} bytes for {len} bytes");
+    prop_assert!(
+        peak <= bound,
+        "a refused build allocated {peak} bytes for {len} bytes"
+    );
     if err.to_string().contains("cannot start the server") {
         let (offset, n, dim) = read_header(&path).expect("the build read this header");
         let need = claimed(n, dim).and_then(|c| c.checked_add(offset));
-        prop_assert!(n > 0 && dim > 0, "an empty {n}x{dim} dataset reached the server");
-        prop_assert!(need.is_some_and(|need| need <= len), "{n}x{dim} reached the server from {len} bytes");
+        prop_assert!(
+            n > 0 && dim > 0,
+            "an empty {n}x{dim} dataset reached the server"
+        );
+        prop_assert!(
+            need.is_some_and(|need| need <= len),
+            "{n}x{dim} reached the server from {len} bytes"
+        );
     }
     let left = std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0);
     prop_assert_eq!(left, 0, "a failed build left files in its output");
@@ -290,7 +301,12 @@ fn npy_conforms(
     std::fs::write(&path, &bytes).unwrap();
 
     // A tuple: one trailing comma allowed, every element an integer.
-    let inner = shape.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or("x").trim();
+    let inner = shape
+        .trim()
+        .strip_prefix('(')
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or("x")
+        .trim();
     let inner = inner.strip_suffix(',').unwrap_or(inner);
     let dims: Option<Vec<usize>> = inner.split(',').map(|s| s.trim().parse().ok()).collect();
     let two_d = match dims.as_deref() {

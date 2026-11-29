@@ -22,8 +22,8 @@ use sha2::{Digest, Sha256};
 
 use super::manifest::{AUTH_QUOTAS, AUTH_STORE};
 use super::{
-    BackupError, DirEntry, FileEntry, Limits, Manifest, Platform, SCHEMA, Scope, ServerIdentity, Sink, extract, verify,
-    write_bundle,
+    BackupError, DirEntry, FileEntry, Limits, Manifest, Platform, SCHEMA, Scope, ServerIdentity,
+    Sink, extract, verify, write_bundle,
 };
 use crate::lock::{Mode, try_lock};
 use crate::server::{Server, ServerSpec};
@@ -80,7 +80,10 @@ fn absent(path: &Path, what: &str) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
-        Ok(_) => Err(err(io::ErrorKind::AlreadyExists, format!("{what} {} exists: it is never overwritten", path.display()))),
+        Ok(_) => Err(err(
+            io::ErrorKind::AlreadyExists,
+            format!("{what} {} exists: it is never overwritten", path.display()),
+        )),
     }
 }
 
@@ -94,8 +97,17 @@ fn parent(path: &Path) -> PathBuf {
 
 /// A hidden sibling of `path` that only this process uses.
 fn sibling(path: &Path, tag: &str) -> io::Result<PathBuf> {
-    let name = path.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, format!("{} has no file name", path.display())))?;
-    Ok(parent(path).join(format!(".{}.{tag}-{}", name.to_string_lossy(), std::process::id())))
+    let name = path.file_name().ok_or_else(|| {
+        err(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", path.display()),
+        )
+    })?;
+    Ok(parent(path).join(format!(
+        ".{}.{tag}-{}",
+        name.to_string_lossy(),
+        std::process::id()
+    )))
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -109,11 +121,23 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| err(io::ErrorKind::InvalidInput, "path holds a NUL byte"));
+    let c = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| err(io::ErrorKind::InvalidInput, "path holds a NUL byte"))
+    };
     let (f, t) = (c(from)?, c(to)?);
     // SAFETY: both pointers are NUL-terminated strings alive for the call.
     #[cfg(target_os = "linux")]
-    let r = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
     // SAFETY: as above.
     #[cfg(target_os = "macos")]
     let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
@@ -173,16 +197,31 @@ fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
 /// The server binary's identity: its `--version` and the SHA-256 of its bytes.
 fn server_identity(spec: &ServerSpec) -> io::Result<ServerIdentity> {
     let bin = crate::server::resolve(&spec.bin)?;
-    let out = std::process::Command::new(&bin).arg("--version").stdin(std::process::Stdio::null()).output()?;
+    let out = std::process::Command::new(&bin)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let version = text.trim().strip_prefix("skeg ").unwrap_or_default().to_owned();
+    let version = text
+        .trim()
+        .strip_prefix("skeg ")
+        .unwrap_or_default()
+        .to_owned();
     if !out.status.success() || !crate::server::supported(&version) {
         return Err(err(
             io::ErrorKind::InvalidInput,
-            format!("{} is not a skeg {}x binary ({:?})", bin.display(), crate::server::SERVER_SERIES, text.trim()),
+            format!(
+                "{} is not a skeg {}x binary ({:?})",
+                bin.display(),
+                crate::server::SERVER_SERIES,
+                text.trim()
+            ),
         ));
     }
-    Ok(ServerIdentity { version, sha256: sha256_file(&bin)?.0 })
+    Ok(ServerIdentity {
+        version,
+        sha256: sha256_file(&bin)?.0,
+    })
 }
 
 /// Shared locks on every `shard-N/.skeg.lock`, held by the returned files.
@@ -191,55 +230,104 @@ fn lock_shards(data_dir: &Path) -> io::Result<(u32, Vec<File>)> {
     for e in fs::read_dir(data_dir)? {
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(n) = name.strip_prefix("shard-").and_then(|n| n.parse::<u32>().ok())
+        if let Some(n) = name
+            .strip_prefix("shard-")
+            .and_then(|n| n.parse::<u32>().ok())
             && e.file_type()?.is_dir()
         {
             shards.push((n, e.path()));
         }
     }
     if shards.is_empty() {
-        return Err(err(io::ErrorKind::InvalidInput, format!("{} has no shard-N directory: not a skeg store", data_dir.display())));
+        return Err(err(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} has no shard-N directory: not a skeg store",
+                data_dir.display()
+            ),
+        ));
     }
     shards.sort();
     let mut held = Vec::with_capacity(shards.len());
     for (_, dir) in &shards {
         let path = dir.join(".skeg.lock");
         let f = open_nofollow(&path).map_err(|e| {
-            err(e.kind(), format!("{}: {e}; a store skeg opened always has one, so this is not one to copy", path.display()))
+            err(
+                e.kind(),
+                format!(
+                    "{}: {e}; a store skeg opened always has one, so this is not one to copy",
+                    path.display()
+                ),
+            )
         })?;
         try_lock(&f, Mode::Shared).map_err(|e| {
             if e.kind() == io::ErrorKind::WouldBlock {
-                err(io::ErrorKind::WouldBlock, format!("{} is open for writing: stop its server first", dir.display()))
+                err(
+                    io::ErrorKind::WouldBlock,
+                    format!(
+                        "{} is open for writing: stop its server first",
+                        dir.display()
+                    ),
+                )
             } else {
                 e
             }
         })?;
         held.push(f);
     }
-    Ok((u32::try_from(shards.len()).map_err(|_| err(io::ErrorKind::InvalidData, "too many shards"))?, held))
+    Ok((
+        u32::try_from(shards.len())
+            .map_err(|_| err(io::ErrorKind::InvalidData, "too many shards"))?,
+        held,
+    ))
 }
 
 /// Every directory and regular file under `root`, as bundle paths under
 /// `prefix`, with the source path of each file. Links and special files are
 /// refused.
-fn inventory(root: &Path, prefix: &str, dirs: &mut Vec<DirEntry>, files: &mut Vec<(FileEntry, PathBuf)>) -> io::Result<()> {
-    dirs.push(DirEntry { path: prefix.to_owned(), mode: mode_of(&fs::symlink_metadata(root)?) });
+fn inventory(
+    root: &Path,
+    prefix: &str,
+    dirs: &mut Vec<DirEntry>,
+    files: &mut Vec<(FileEntry, PathBuf)>,
+) -> io::Result<()> {
+    dirs.push(DirEntry {
+        path: prefix.to_owned(),
+        mode: mode_of(&fs::symlink_metadata(root)?),
+    });
     let mut stack = vec![(root.to_path_buf(), prefix.to_owned())];
     while let Some((dir, rel)) = stack.pop() {
         for e in fs::read_dir(&dir)? {
             let e = e?;
-            let name = e.file_name().into_string().map_err(|n| err(io::ErrorKind::InvalidData, format!("{n:?} is not UTF-8")))?;
+            let name = e
+                .file_name()
+                .into_string()
+                .map_err(|n| err(io::ErrorKind::InvalidData, format!("{n:?} is not UTF-8")))?;
             let path = e.path();
             let m = fs::symlink_metadata(&path)?;
             let bundle_path = format!("{rel}/{name}");
             if m.is_dir() {
-                dirs.push(DirEntry { path: bundle_path.clone(), mode: mode_of(&m) });
+                dirs.push(DirEntry {
+                    path: bundle_path.clone(),
+                    mode: mode_of(&m),
+                });
                 stack.push((path, bundle_path));
             } else if m.is_file() {
                 let (sha256, size) = sha256_file(&path)?;
-                files.push((FileEntry { path: bundle_path, size, mode: mode_of(&m), sha256 }, path));
+                files.push((
+                    FileEntry {
+                        path: bundle_path,
+                        size,
+                        mode: mode_of(&m),
+                        sha256,
+                    },
+                    path,
+                ));
             } else {
-                return Err(err(io::ErrorKind::InvalidData, format!("{} is a link or a special file: not copied", path.display())));
+                return Err(err(
+                    io::ErrorKind::InvalidData,
+                    format!("{} is a link or a special file: not copied", path.display()),
+                ));
             }
         }
     }
@@ -271,19 +359,41 @@ pub fn create(o: &CreateOptions) -> io::Result<Report> {
     inventory(&o.data_dir, "data", &mut dirs, &mut files)?;
     let scope = match &o.auth {
         AuthChoice::Store(p) => {
-            dirs.push(DirEntry { path: "auth".to_owned(), mode: 0o700 });
+            dirs.push(DirEntry {
+                path: "auth".to_owned(),
+                mode: 0o700,
+            });
             let mut quotas = p.as_os_str().to_owned();
             quotas.push(".quotas");
-            for (src, path) in [(p.clone(), AUTH_STORE), (PathBuf::from(quotas), AUTH_QUOTAS)] {
+            for (src, path) in [
+                (p.clone(), AUTH_STORE),
+                (PathBuf::from(quotas), AUTH_QUOTAS),
+            ] {
                 let m = match fs::symlink_metadata(&src) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound && path == AUTH_QUOTAS => continue,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && path == AUTH_QUOTAS => {
+                        continue;
+                    }
                     other => other?,
                 };
                 if !m.is_file() || mode_of(&m) & 0o077 != 0 {
-                    return Err(err(io::ErrorKind::PermissionDenied, format!("{} must be a regular file private to its owner", src.display())));
+                    return Err(err(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "{} must be a regular file private to its owner",
+                            src.display()
+                        ),
+                    ));
                 }
                 let (sha256, size) = sha256_file(&src)?;
-                files.push((FileEntry { path: path.to_owned(), size, mode: mode_of(&m), sha256 }, src));
+                files.push((
+                    FileEntry {
+                        path: path.to_owned(),
+                        size,
+                        mode: mode_of(&m),
+                        sha256,
+                    },
+                    src,
+                ));
             }
             Scope::Full
         }
@@ -293,8 +403,13 @@ pub fn create(o: &CreateOptions) -> io::Result<Report> {
     files.sort_by(|a, b| a.0.path.cmp(&b.0.path));
     let manifest = Manifest {
         schema: SCHEMA.to_owned(),
-        created_unix_secs: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
-        platform: Platform { os: std::env::consts::OS.to_owned(), arch: std::env::consts::ARCH.to_owned() },
+        created_unix_secs: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        platform: Platform {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+        },
         server,
         source_sha: None,
         shards,
@@ -302,7 +417,10 @@ pub fn create(o: &CreateOptions) -> io::Result<Report> {
         dirs,
         files: files.iter().map(|(f, _)| f.clone()).collect(),
     };
-    let sources: std::collections::HashMap<&str, &Path> = files.iter().map(|(f, p)| (f.path.as_str(), p.as_path())).collect();
+    let sources: std::collections::HashMap<&str, &Path> = files
+        .iter()
+        .map(|(f, p)| (f.path.as_str(), p.as_path()))
+        .collect();
 
     let tmp = sibling(&o.output, "tmp")?;
     let result = (|| -> io::Result<super::VerifiedManifest> {
@@ -315,20 +433,31 @@ pub fn create(o: &CreateOptions) -> io::Result<Report> {
         }
         let file = opts.open(&tmp)?;
         let out = write_bundle(BufWriter::new(file), &manifest, &Limits::default(), |f| {
-            let src = sources.get(f.path.as_str()).ok_or_else(|| err(io::ErrorKind::NotFound, f.path.clone()))?;
+            let src = sources
+                .get(f.path.as_str())
+                .ok_or_else(|| err(io::ErrorKind::NotFound, f.path.clone()))?;
             open_nofollow(src).map(BufReader::new)
         })
         .map_err(bundle_err)?;
         let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
         file.sync_all()?;
-        let checked = verify(BufReader::new(File::open(&tmp)?), &Limits::default()).map_err(bundle_err)?;
+        let checked =
+            verify(BufReader::new(File::open(&tmp)?), &Limits::default()).map_err(bundle_err)?;
         fs::hard_link(&tmp, &o.output)?;
         Ok(checked)
     })();
     let cleanup = fs::remove_file(&tmp);
     let checked = result?;
     sync_dir(&parent(&o.output))?;
-    cleanup.map_err(|e| err(e.kind(), format!("bundle published, but {} could not be removed: {e}", tmp.display())))?;
+    cleanup.map_err(|e| {
+        err(
+            e.kind(),
+            format!(
+                "bundle published, but {} could not be removed: {e}",
+                tmp.display()
+            ),
+        )
+    })?;
     Ok(Report {
         shards,
         files: checked.files_verified,
@@ -353,7 +482,10 @@ impl Staging {
         match (&self.auth, bundle_path) {
             (Some((store, _)), AUTH_STORE) => Ok(store.clone()),
             (Some((_, quotas)), AUTH_QUOTAS) => Ok(quotas.clone()),
-            _ => Err(err(io::ErrorKind::InvalidData, format!("nowhere to restore {bundle_path}"))),
+            _ => Err(err(
+                io::ErrorKind::InvalidData,
+                format!("nowhere to restore {bundle_path}"),
+            )),
         }
     }
 }
@@ -384,7 +516,10 @@ impl Sink for Staging {
             use std::os::unix::fs::OpenOptionsExt;
             o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
-        Ok(Box::new(Sparse { file: o.open(self.target(&f.path)?)?, len: 0 }))
+        Ok(Box::new(Sparse {
+            file: o.open(self.target(&f.path)?)?,
+            len: 0,
+        }))
     }
 }
 
@@ -426,11 +561,22 @@ pub fn restore(o: &RestoreOptions) -> io::Result<Report> {
     if let Some(a) = &o.auth_store {
         absent(a, "auth store")?;
     }
-    let checked = verify(BufReader::new(File::open(&o.bundle)?), &Limits::default()).map_err(bundle_err)?;
+    let checked =
+        verify(BufReader::new(File::open(&o.bundle)?), &Limits::default()).map_err(bundle_err)?;
     let m = &checked.manifest;
     match (m.scope, &o.auth_store) {
-        (Scope::Full, None) => return Err(err(io::ErrorKind::InvalidInput, "a full bundle needs --auth-store for its logins")),
-        (Scope::DataOnly, Some(_)) => return Err(err(io::ErrorKind::InvalidInput, "a data-only bundle has no auth store to restore")),
+        (Scope::Full, None) => {
+            return Err(err(
+                io::ErrorKind::InvalidInput,
+                "a full bundle needs --auth-store for its logins",
+            ));
+        }
+        (Scope::DataOnly, Some(_)) => {
+            return Err(err(
+                io::ErrorKind::InvalidInput,
+                "a data-only bundle has no auth store to restore",
+            ));
+        }
         _ => {}
     }
     let here = server_identity(&o.server)?;
@@ -459,10 +605,16 @@ pub fn restore(o: &RestoreOptions) -> io::Result<Report> {
     let auth = o.auth_store.as_ref().map(|a| -> io::Result<_> {
         let mut q = a.as_os_str().to_owned();
         q.push(".quotas");
-        Ok((sibling(a, "restore")?, sibling(&PathBuf::from(q), "restore")?))
+        Ok((
+            sibling(a, "restore")?,
+            sibling(&PathBuf::from(q), "restore")?,
+        ))
     });
     let auth = auth.transpose()?;
-    let staging = Staging { data: stage.join("data"), auth: auth.clone() };
+    let staging = Staging {
+        data: stage.join("data"),
+        auth: auth.clone(),
+    };
     let cleanup = || {
         let _ = fs::remove_dir_all(&stage);
         if let Some((s, q)) = &auth {
@@ -479,9 +631,17 @@ pub fn restore(o: &RestoreOptions) -> io::Result<Report> {
             b.mode(0o700);
         }
         b.create(&staging.data)?;
-        let again = extract(BufReader::new(File::open(&o.bundle)?), &Limits::default(), &mut staging).map_err(bundle_err)?;
+        let again = extract(
+            BufReader::new(File::open(&o.bundle)?),
+            &Limits::default(),
+            &mut staging,
+        )
+        .map_err(bundle_err)?;
         if again.bundle_sha256 != checked.bundle_sha256 {
-            return Err(err(io::ErrorKind::InvalidData, "the bundle changed between its two reads"));
+            return Err(err(
+                io::ErrorKind::InvalidData,
+                "the bundle changed between its two reads",
+            ));
         }
         finish_modes(&staging, &again.manifest)?;
         // The staged store must open, read-only, with the bundle's own binary.

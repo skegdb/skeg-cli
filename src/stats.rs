@@ -73,7 +73,10 @@ pub fn fetch(addr: &str, login: Option<&Login<'_>>) -> io::Result<ServerStats> {
     let mut conn = Conn::open(addr, RW_TIMEOUT)?;
     let info = do_hello(&mut conn, login)?;
     let aggregate = parse_aggregate(&operator_reply(conn.call(&["SKEG.STATS"])?, "SKEG.STATS")?);
-    let shards = parse_shards(&operator_reply(conn.call(&["SKEG.SHARDS"])?, "SKEG.SHARDS")?);
+    let shards = parse_shards(&operator_reply(
+        conn.call(&["SKEG.SHARDS"])?,
+        "SKEG.SHARDS",
+    )?);
     let vindexes = parse_vindexes(&conn.ok("SKEG.VINDEX.LIST", &["SKEG.VINDEX.LIST"])?);
     Ok(ServerStats {
         info,
@@ -90,15 +93,13 @@ pub fn fetch(addr: &str, login: Option<&Login<'_>>) -> io::Result<ServerStats> {
 /// cannot be reached.
 fn operator_reply(frame: Frame, command: &str) -> io::Result<Frame> {
     match frame {
-        Frame::Error(e) if crate::reply_error::denied(&e) => {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "{command}: admin access required ({e}); start the server with \
+        Frame::Error(e) if crate::reply_error::denied(&e) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{command}: admin access required ({e}); start the server with \
                      --admin-channel loopback, or connect as its tenant backend's admin"
-                ),
-            ))
-        }
+            ),
+        )),
         Frame::Error(e) => Err(io::Error::other(format!("{command}: {e}"))),
         other => Ok(other),
     }
@@ -113,7 +114,10 @@ fn do_hello(conn: &mut Conn, login: Option<&Login<'_>>) -> io::Result<ServerInfo
     let map = match &frame {
         Frame::Map(m) => m,
         Frame::Error(e) if login.is_some() => {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("login refused: {e}")));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("login refused: {e}"),
+            ));
         }
         Frame::Error(e) => return Err(io::Error::other(format!("HELLO failed: {e}"))),
         _ => return Err(io::Error::other("HELLO returned a non-map frame")),
@@ -266,7 +270,8 @@ mod tests {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf).unwrap();
-            s.write_all(b"%2\r\n+version\r\n+0.8.0\r\n+mode\r\n+standalone\r\n").unwrap();
+            s.write_all(b"%2\r\n+version\r\n+0.8.0\r\n+mode\r\n+standalone\r\n")
+                .unwrap();
             while s.read(&mut buf).map(|n| n > 0).unwrap_or(false) {
                 if s.write_all(reply).is_err() {
                     break;
@@ -281,10 +286,18 @@ mod tests {
         let addr = answering(b"-ERR [DENIED] admin privileges required\r\n");
         let err = fetch(&addr, None).expect_err("a refusal is not stats");
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
-        assert!(err.to_string().contains("--admin-channel loopback"), "{err}");
+        assert!(
+            err.to_string().contains("--admin-channel loopback"),
+            "{err}"
+        );
         // The reason text alone decides nothing.
         let addr = answering(b"-ERR admin privileges required\r\n");
-        assert_eq!(fetch(&addr, None).expect_err("an error is not stats").kind(), io::ErrorKind::Other);
+        assert_eq!(
+            fetch(&addr, None)
+                .expect_err("an error is not stats")
+                .kind(),
+            io::ErrorKind::Other
+        );
     }
 
     #[test]
@@ -292,14 +305,23 @@ mod tests {
         let addr = answering(b"-ERR something else\r\n");
         let err = fetch(&addr, None).expect_err("an error is not stats");
         assert_ne!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
         let err = fetch(&free, None).expect_err("nobody listens");
         assert_ne!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
     }
 
     #[test]
     fn aggregate_reads_the_first_line_only() {
-        let f = Frame::Bulk("cache_bytes=1 evictions=0 n_keys=2 budget=3\n\nn_keys=99\n".as_bytes().to_vec().into());
+        let f = Frame::Bulk(
+            "cache_bytes=1 evictions=0 n_keys=2 budget=3\n\nn_keys=99\n"
+                .as_bytes()
+                .to_vec()
+                .into(),
+        );
         assert_eq!(parse_aggregate(&f).n_keys, 2);
     }
 

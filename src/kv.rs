@@ -86,33 +86,63 @@ fn take_flags(args: &[String]) -> Result<(KvFlags, Vec<String>), String> {
         if slot.is_some() {
             return Err(format!("'{a}' is given twice"));
         }
-        *slot = Some(it.next().ok_or_else(|| format!("missing value for '{a}'"))?.clone());
+        *slot = Some(
+            it.next()
+                .ok_or_else(|| format!("missing value for '{a}'"))?
+                .clone(),
+        );
     }
     Ok((f, rest))
 }
 
 fn usage(m: impl Into<String>) -> CliError {
-    CliError { code: ErrorCode::Usage, message: m.into(), write_outcome: None }
+    CliError {
+        code: ErrorCode::Usage,
+        message: m.into(),
+        write_outcome: None,
+    }
 }
 
 /// The value from its one source, read whole and bounded by [`MAX_VALUE`].
 fn value(f: &KvFlags, command: &str) -> Result<Vec<u8>, CliError> {
-    let too_big = || usage(format!("the value is over {MAX_VALUE} bytes, the most the server takes"));
+    let too_big = || {
+        usage(format!(
+            "the value is over {MAX_VALUE} bytes, the most the server takes"
+        ))
+    };
     match (&f.value, &f.value_file, f.stdin) {
         (Some(v), None, false) => Ok(v.clone().into_bytes()),
         (None, Some(path), false) => {
-            let file = std::fs::File::open(path).map_err(|e| usage(format!("--value-file {path}: {e}")))?;
+            let file = std::fs::File::open(path)
+                .map_err(|e| usage(format!("--value-file {path}: {e}")))?;
             let mut out = Vec::new();
-            file.take(MAX_VALUE + 1).read_to_end(&mut out).map_err(|e| usage(format!("--value-file {path}: {e}")))?;
-            if out.len() as u64 > MAX_VALUE { Err(too_big()) } else { Ok(out) }
+            file.take(MAX_VALUE + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| usage(format!("--value-file {path}: {e}")))?;
+            if out.len() as u64 > MAX_VALUE {
+                Err(too_big())
+            } else {
+                Ok(out)
+            }
         }
         (None, None, true) => {
             let mut out = Vec::new();
-            std::io::stdin().take(MAX_VALUE + 1).read_to_end(&mut out).map_err(|e| usage(format!("--stdin: {e}")))?;
-            if out.len() as u64 > MAX_VALUE { Err(too_big()) } else { Ok(out) }
+            std::io::stdin()
+                .take(MAX_VALUE + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| usage(format!("--stdin: {e}")))?;
+            if out.len() as u64 > MAX_VALUE {
+                Err(too_big())
+            } else {
+                Ok(out)
+            }
         }
-        (None, None, false) => Err(usage(format!("'{command}' needs a value: --value, --value-file or --stdin"))),
-        _ => Err(usage(format!("'{command}' takes one value source, not several"))),
+        (None, None, false) => Err(usage(format!(
+            "'{command}' needs a value: --value, --value-file or --stdin"
+        ))),
+        _ => Err(usage(format!(
+            "'{command}' takes one value source, not several"
+        ))),
     }
 }
 
@@ -132,7 +162,9 @@ fn ack_delete(n: usize) -> impl Fn(&Frame) -> Ack {
     move |f| match f {
         Frame::Integer(c) if usize::try_from(*c).is_ok_and(|c| c <= n) => Ack::Confirmed,
         Frame::Error(e) if refused_before_any_key(e) => Ack::Rejected(e.clone()),
-        Frame::Error(e) => Ack::Uncertain(format!("{e}; DEL is not atomic, so keys before the failing one may be gone")),
+        Frame::Error(e) => Ack::Uncertain(format!(
+            "{e}; DEL is not atomic, so keys before the failing one may be gone"
+        )),
         _ => Ack::Unrelated,
     }
 }
@@ -145,8 +177,14 @@ fn refused_before_any_key(e: &str) -> bool {
 /// when not UTF-8.
 pub(crate) fn text_value(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
-        Ok(s) => format!("\"{}\"", crate::output::cell(&s.replace('\\', "\\\\")).replace('"', "\\\"")),
-        Err(_) => format!("base64:{}", crate::output::bytes(b)["data"].as_str().unwrap_or_default()),
+        Ok(s) => format!(
+            "\"{}\"",
+            crate::output::cell(&s.replace('\\', "\\\\")).replace('"', "\\\"")
+        ),
+        Err(_) => format!(
+            "base64:{}",
+            crate::output::bytes(b)["data"].as_str().unwrap_or_default()
+        ),
     }
 }
 
@@ -184,9 +222,22 @@ enum Done {
     Bytes(Vec<u8>),
 }
 
-fn exec(verb: &str, command: &str, f: &KvFlags, c: &crate::args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Done, CliError> {
+fn exec(
+    verb: &str,
+    command: &str,
+    f: &KvFlags,
+    c: &crate::args::ClientArgs,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Done, CliError> {
     let only = |allowed: &[&str]| -> Result<(), CliError> {
-        let given = [("--value", f.value.is_some()), ("--value-file", f.value_file.is_some()), ("--stdin", f.stdin), ("--raw", f.raw), ("--by", f.by.is_some()), ("--yes", f.yes)];
+        let given = [
+            ("--value", f.value.is_some()),
+            ("--value-file", f.value_file.is_some()),
+            ("--stdin", f.stdin),
+            ("--raw", f.raw),
+            ("--by", f.by.is_some()),
+            ("--yes", f.yes),
+        ];
         match given.iter().find(|(n, on)| *on && !allowed.contains(n)) {
             Some((n, _)) => Err(usage(format!("'{command}' takes no {n}"))),
             None => Ok(()),
@@ -198,7 +249,12 @@ fn exec(verb: &str, command: &str, f: &KvFlags, c: &crate::args::ClientArgs, env
             _ => Err(usage(format!("'{command}' takes one key"))),
         }
     };
-    let envelope = |target: Option<&str>, data: serde_json::Value| format!("{}\n", crate::output::envelope(command, target, "ok", data, &[]));
+    let envelope = |target: Option<&str>, data: serde_json::Value| {
+        format!(
+            "{}\n",
+            crate::output::envelope(command, target, "ok", data, &[])
+        )
+    };
     match verb {
         "get" => {
             only(&["--raw"])?;
@@ -209,12 +265,23 @@ fn exec(verb: &str, command: &str, f: &KvFlags, c: &crate::args::ClientArgs, env
             let (e, mut s) = crate::dispatch::client_session(c, env)?;
             let got = get(&mut s, key)?;
             if f.raw {
-                return got.map(Done::Bytes).ok_or_else(|| CliError { code: ErrorCode::Operational, message: format!("{}: absent", crate::output::cell(key)), write_outcome: None });
+                return got.map(Done::Bytes).ok_or_else(|| CliError {
+                    code: ErrorCode::Operational,
+                    message: format!("{}: absent", crate::output::cell(key)),
+                    write_outcome: None,
+                });
             }
             Ok(Done::Text(if c.json {
-                envelope(e.addr.value.as_deref(), json!({"key": key, "found": got.is_some(), "value": got.as_deref().map(crate::output::bytes)}))
+                envelope(
+                    e.addr.value.as_deref(),
+                    json!({"key": key, "found": got.is_some(), "value": got.as_deref().map(crate::output::bytes)}),
+                )
             } else {
-                format!("{}\n", got.as_deref().map_or_else(|| "(absent)".to_owned(), text_value))
+                format!(
+                    "{}\n",
+                    got.as_deref()
+                        .map_or_else(|| "(absent)".to_owned(), text_value)
+                )
             }))
         }
         "set" | "append" => {
@@ -224,19 +291,43 @@ fn exec(verb: &str, command: &str, f: &KvFlags, c: &crate::args::ClientArgs, env
             let (e, mut s) = crate::dispatch::client_session(c, env)?;
             if verb == "set" {
                 set(&mut s, key, &v)?;
-                Ok(Done::Text(if c.json { envelope(e.addr.value.as_deref(), json!({"key": key, "written": true, "bytes": v.len()})) } else { format!("set {} ({} bytes)\n", crate::output::cell(key), v.len()) }))
+                Ok(Done::Text(if c.json {
+                    envelope(
+                        e.addr.value.as_deref(),
+                        json!({"key": key, "written": true, "bytes": v.len()}),
+                    )
+                } else {
+                    format!("set {} ({} bytes)\n", crate::output::cell(key), v.len())
+                }))
             } else {
                 let len = append(&mut s, key, &v)?;
-                Ok(Done::Text(if c.json { envelope(e.addr.value.as_deref(), json!({"key": key, "length": len})) } else { format!("{} is now {len} bytes\n", crate::output::cell(key)) }))
+                Ok(Done::Text(if c.json {
+                    envelope(e.addr.value.as_deref(), json!({"key": key, "length": len}))
+                } else {
+                    format!("{} is now {len} bytes\n", crate::output::cell(key))
+                }))
             }
         }
         "incr" => {
             only(&["--by"])?;
             let key = one_key()?;
-            let by = f.by.as_ref().map(|b| b.parse::<i64>().map_err(|_| usage(format!("--by {b:?} is not a signed 64-bit number")))).transpose()?;
+            let by =
+                f.by.as_ref()
+                    .map(|b| {
+                        b.parse::<i64>()
+                            .map_err(|_| usage(format!("--by {b:?} is not a signed 64-bit number")))
+                    })
+                    .transpose()?;
             let (e, mut s) = crate::dispatch::client_session(c, env)?;
             let n = incr(&mut s, key, by)?;
-            Ok(Done::Text(if c.json { envelope(e.addr.value.as_deref(), json!({"key": key, "value": n.to_string()})) } else { format!("{n}\n") }))
+            Ok(Done::Text(if c.json {
+                envelope(
+                    e.addr.value.as_deref(),
+                    json!({"key": key, "value": n.to_string()}),
+                )
+            } else {
+                format!("{n}\n")
+            }))
         }
         "delete" => {
             only(&["--yes"])?;
@@ -245,14 +336,24 @@ fn exec(verb: &str, command: &str, f: &KvFlags, c: &crate::args::ClientArgs, env
             }
             let e = crate::dispatch::resolve_client(c, env)?;
             if c.operands.len() > 1 {
-                let shown: Vec<String> = c.operands.iter().map(|k| crate::output::cell(k)).collect();
-                let question = format!("delete {} keys ({}) on {}?", shown.len(), shown.join(", "), crate::output::cell(e.addr.value.as_deref().unwrap_or("-")));
+                let shown: Vec<String> =
+                    c.operands.iter().map(|k| crate::output::cell(k)).collect();
+                let question = format!(
+                    "delete {} keys ({}) on {}?",
+                    shown.len(),
+                    shown.join(", "),
+                    crate::output::cell(e.addr.value.as_deref().unwrap_or("-"))
+                );
                 crate::dispatch::confirmed(c, f.yes, command, &question)?;
             }
             let mut s = crate::dispatch::session_for(&e, c)?;
             let keys: Vec<&str> = c.operands.iter().map(String::as_str).collect();
             let n = delete(&mut s, &keys)?;
-            Ok(Done::Text(if c.json { envelope(e.addr.value.as_deref(), json!({"keys": keys, "deleted": n})) } else { format!("deleted {n} of {}\n", keys.len()) }))
+            Ok(Done::Text(if c.json {
+                envelope(e.addr.value.as_deref(), json!({"keys": keys, "deleted": n}))
+            } else {
+                format!("deleted {n} of {}\n", keys.len())
+            }))
         }
         _ => unreachable!("verbs are checked before"),
     }
@@ -268,7 +369,13 @@ pub fn get(s: &mut Session, key: &str) -> Result<Option<Vec<u8>>, CliError> {
         Frame::Bulk(b) => Ok(Some(b.to_vec())),
         Frame::Null => Ok(None),
         Frame::Error(m) => Err(crate::index::refusal_or_error("GET", &m)),
-        other => Err(CliError { code: ErrorCode::Operational, message: format!("GET: the server's answer cannot be read: a {other:?} frame, not a value"), write_outcome: None }),
+        other => Err(CliError {
+            code: ErrorCode::Operational,
+            message: format!(
+                "GET: the server's answer cannot be read: a {other:?} frame, not a value"
+            ),
+            write_outcome: None,
+        }),
     }
 }
 
@@ -278,7 +385,11 @@ pub fn get(s: &mut Session, key: &str) -> Result<Option<Vec<u8>>, CliError> {
 ///
 /// Refused, unknown outcome, the session failing.
 pub fn set(s: &mut Session, key: &str, value: &[u8]) -> Result<(), CliError> {
-    s.mutate(&[b"SET".as_slice(), key.as_bytes(), value], &crate::batch::ack_write_ok).map(|_| ())
+    s.mutate(
+        &[b"SET".as_slice(), key.as_bytes(), value],
+        &crate::batch::ack_write_ok,
+    )
+    .map(|_| ())
 }
 
 /// APPEND: the value's new length.
@@ -288,7 +399,9 @@ pub fn set(s: &mut Session, key: &str, value: &[u8]) -> Result<(), CliError> {
 /// Refused, unknown outcome, the session failing.
 pub fn append(s: &mut Session, key: &str, value: &[u8]) -> Result<u64, CliError> {
     match s.mutate(&[b"APPEND".as_slice(), key.as_bytes(), value], &ack_integer)? {
-        (Frame::Integer(n), _) => u64::try_from(n).map_err(|_| unknown(format!("APPEND answered a length of {n}"))),
+        (Frame::Integer(n), _) => {
+            u64::try_from(n).map_err(|_| unknown(format!("APPEND answered a length of {n}")))
+        }
         _ => unreachable!("ack_integer confirms only an Integer"),
     }
 }
@@ -325,5 +438,9 @@ pub fn delete(s: &mut Session, keys: &[&str]) -> Result<u64, CliError> {
 }
 
 fn unknown(m: String) -> CliError {
-    CliError { code: ErrorCode::WriteUnknown, message: m, write_outcome: Some(crate::error::WriteOutcome::Unknown) }
+    CliError {
+        code: ErrorCode::WriteUnknown,
+        message: m,
+        write_outcome: Some(crate::error::WriteOutcome::Unknown),
+    }
 }

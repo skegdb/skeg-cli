@@ -26,13 +26,24 @@ fn spec() -> ServerSpec {
 }
 
 fn opts() -> BuildOptions {
-    BuildOptions { server: spec(), ..BuildOptions::default() }
+    BuildOptions {
+        server: spec(),
+        ..BuildOptions::default()
+    }
 }
 
 /// Row `i` of a dataset whose rows point in clearly different directions.
 #[allow(clippy::cast_precision_loss)]
 fn row(i: usize, dim: usize) -> Vec<f32> {
-    (0..dim).map(|j| if j == i % dim { 10.0 + (i / dim) as f32 } else { ((i * 7 + j * 3) % 11) as f32 * 0.01 }).collect()
+    (0..dim)
+        .map(|j| {
+            if j == i % dim {
+                10.0 + (i / dim) as f32
+            } else {
+                ((i * 7 + j * 3) % 11) as f32 * 0.01
+            }
+        })
+        .collect()
 }
 
 fn rows(n: usize, dim: usize) -> Vec<f32> {
@@ -86,18 +97,36 @@ fn inventory(dir: &Path) -> BTreeMap<PathBuf, (u64, u32, i64, i64)> {
 }
 
 fn search_top(conn: &mut Conn, name: &str, q: &[f32]) -> String {
-    let reply = conn.ok("VSEARCH", &[b"SKEG.VSEARCH".to_vec(), name.as_bytes().to_vec(), b"3".to_vec(), b"100".to_vec(), f32_bytes(q)]).unwrap();
-    let Frame::Array(items) = reply else { panic!("VSEARCH reply {reply:?}") };
+    let reply = conn
+        .ok(
+            "VSEARCH",
+            &[
+                b"SKEG.VSEARCH".to_vec(),
+                name.as_bytes().to_vec(),
+                b"3".to_vec(),
+                b"100".to_vec(),
+                f32_bytes(q),
+            ],
+        )
+        .unwrap();
+    let Frame::Array(items) = reply else {
+        panic!("VSEARCH reply {reply:?}")
+    };
     resp::text(&items[0])
 }
 
 fn count(conn: &mut Conn, name: &str) -> String {
     let info = conn.ok("INFO", &["SKEG.VINDEX.INFO", name]).unwrap();
-    resp::field(&info, "count").map(resp::text).unwrap_or_default()
+    resp::field(&info, "count")
+        .map(resp::text)
+        .unwrap_or_default()
 }
 
 fn cli(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_skeg-cli")).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_skeg-cli"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -114,19 +143,43 @@ fn a_built_store_is_served_writable_and_survives_a_restart() {
     for round in 0..2 {
         let srv = Server::start(&spec(), &out, false).unwrap();
         let mut c = srv.connect().unwrap();
-        assert_eq!(count(&mut c, "docs"), (n + round).to_string(), "round {round}");
+        assert_eq!(
+            count(&mut c, "docs"),
+            (n + round).to_string(),
+            "round {round}"
+        );
         for i in [0, 17, 151, n - 1] {
-            assert_eq!(search_top(&mut c, "docs", &row(i, dim)), i.to_string(), "round {round} row {i}");
+            assert_eq!(
+                search_top(&mut c, "docs", &row(i, dim)),
+                i.to_string(),
+                "round {round} row {i}"
+            );
         }
         if round == 0 {
             // Folded into the graph by the build, not left in the delta.
             let list = resp::text(&c.ok("LIST", &["SKEG.VINDEX.LIST"]).unwrap());
-            assert!(list.contains(&format!(" base={n} ")) && list.contains(" delta=0 "), "{list}");
+            assert!(
+                list.contains(&format!(" base={n} ")) && list.contains(" delta=0 "),
+                "{list}"
+            );
             // A write after the build: the store is a writable 0.8 store.
             let extra = row(n, dim);
-            c.ok("VSET", &[b"SKEG.VSET".to_vec(), b"docs".to_vec(), n.to_string().into_bytes(), f32_bytes(&extra)]).unwrap();
+            c.ok(
+                "VSET",
+                &[
+                    b"SKEG.VSET".to_vec(),
+                    b"docs".to_vec(),
+                    n.to_string().into_bytes(),
+                    f32_bytes(&extra),
+                ],
+            )
+            .unwrap();
         } else {
-            assert_eq!(search_top(&mut c, "docs", &row(n, dim)), n.to_string(), "the write survived the restart");
+            assert_eq!(
+                search_top(&mut c, "docs", &row(n, dim)),
+                n.to_string(),
+                "the write survived the restart"
+            );
         }
         drop(c);
         srv.stop().unwrap();
@@ -173,7 +226,10 @@ fn a_failed_build_leaves_its_output_empty() {
     let root = tempfile::tempdir().unwrap();
     // Refused by the server: an unknown vector code.
     let out = root.path().join("bad-kind");
-    let bad = BuildOptions { kind: Some("no-such-kind".to_owned()), ..opts() };
+    let bad = BuildOptions {
+        kind: Some("no-such-kind".to_owned()),
+        ..opts()
+    };
     let err = build_index_from(&rows(8, 4), 8, 4, &out, "x", &bad).unwrap_err();
     assert!(err.to_string().contains("SKEG.VINDEX.CREATE"), "{err}");
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
@@ -209,7 +265,15 @@ fn the_operators_skeg_environment_does_not_reach_the_private_server() {
     let elsewhere = root.path().join("elsewhere");
     let bin = server_bin();
     let o = Command::new(env!("CARGO_BIN_EXE_skeg-cli"))
-        .args(["build", "--input", input.to_str().unwrap(), "--output", out.to_str().unwrap(), "--server", bin.to_str().unwrap()])
+        .args([
+            "build",
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--server",
+            bin.to_str().unwrap(),
+        ])
         .env("SKEG_MODE", "serve")
         .env("SKEG_DATA_DIR", &elsewhere)
         .env("SKEG_TENANT_AUTH", root.path().join("auth.kdb"))
@@ -239,9 +303,18 @@ fn inspect_reports_the_store_and_changes_nothing() {
     assert!(report.allocated_bytes > 0 && i.bytes_disk > 0);
 
     let bin = server_bin();
-    let o = cli(&["inspect", out.to_str().unwrap(), "--server", bin.to_str().unwrap()]);
+    let o = cli(&[
+        "inspect",
+        out.to_str().unwrap(),
+        "--server",
+        bin.to_str().unwrap(),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(String::from_utf8_lossy(&o.stdout).contains("docs dim=8 kind="), "{}", String::from_utf8_lossy(&o.stdout));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("docs dim=8 kind="),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
 }
 
 #[test]
@@ -252,11 +325,19 @@ fn inspect_reports_a_store_the_server_refuses_and_changes_nothing() {
     // value log. Not empty, not servable.
     let dir = root.path().join("old");
     std::fs::create_dir_all(dir.join("shard-0/vindex-docs")).unwrap();
-    std::fs::write(dir.join("shard-0/vindexes.registry"), [1, 0, 0, 0, 4, 0, b'd', b'o', b'c', b's', 8, 0, 0, 0]).unwrap();
+    std::fs::write(
+        dir.join("shard-0/vindexes.registry"),
+        [1, 0, 0, 0, 4, 0, b'd', b'o', b'c', b's', 8, 0, 0, 0],
+    )
+    .unwrap();
     let before = inventory(&dir);
     let err = skeg_cli::inspect::inspect(&dir, &spec()).unwrap_err();
     assert!(err.to_string().contains("server stderr"), "{err}");
-    assert_eq!(inventory(&dir), before, "inspect changed a store it could not open");
+    assert_eq!(
+        inventory(&dir),
+        before,
+        "inspect changed a store it could not open"
+    );
 }
 
 #[test]
@@ -275,7 +356,14 @@ fn stats_reads_a_live_server_and_a_refusal_is_admin_access() {
     let out = root.path().join("s");
     build_index_from(&rows(20, 4), 20, 4, &out, "docs", &opts()).unwrap();
     for admin in [true, false] {
-        let mut args = vec!["--data-dir".to_owned(), out.display().to_string(), "--addr".to_owned(), "127.0.0.1:0".to_owned(), "--mode".to_owned(), "serve".to_owned()];
+        let mut args = vec![
+            "--data-dir".to_owned(),
+            out.display().to_string(),
+            "--addr".to_owned(),
+            "127.0.0.1:0".to_owned(),
+            "--mode".to_owned(),
+            "serve".to_owned(),
+        ];
         if admin {
             args.extend(["--admin-channel".to_owned(), "loopback".to_owned()]);
         }
@@ -313,7 +401,10 @@ impl LiveServer {
         let addr = lines
             .by_ref()
             .map_while(Result::ok)
-            .find_map(|l| l.split_once(" listening on ").map(|(_, r)| r.split_whitespace().next().unwrap().to_owned()))
+            .find_map(|l| {
+                l.split_once(" listening on ")
+                    .map(|(_, r)| r.split_whitespace().next().unwrap().to_owned())
+            })
             .expect("the server announced no address");
         std::thread::spawn(move || lines.for_each(drop));
         Self { child, addr }

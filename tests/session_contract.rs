@@ -17,7 +17,9 @@ const SENTINEL: &[u8] = b"pw-SENTINEL-3c9e";
 
 /// A peer: `script` gets the accepted stream and the count of whole frames
 /// read so far (it reads with `next_frame`).
-fn peer(script: impl FnOnce(&mut TcpStream, &Frames) + Send + 'static) -> (Target, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+fn peer(
+    script: impl FnOnce(&mut TcpStream, &Frames) + Send + 'static,
+) -> (Target, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let frames = Frames(Arc::new(AtomicUsize::new(0)));
@@ -26,7 +28,15 @@ fn peer(script: impl FnOnce(&mut TcpStream, &Frames) + Send + 'static) -> (Targe
         let (mut s, _) = l.accept().unwrap();
         script(&mut s, &frames);
     });
-    (Target { addr, connect_timeout: Duration::from_secs(2), timeout: Duration::from_millis(600) }, count, t)
+    (
+        Target {
+            addr,
+            connect_timeout: Duration::from_secs(2),
+            timeout: Duration::from_millis(600),
+        },
+        count,
+        t,
+    )
 }
 
 struct Frames(Arc<AtomicUsize>);
@@ -50,7 +60,10 @@ impl Frames {
 }
 
 fn login() -> Login {
-    Login { user: "ops".into(), password: Secret::new(SENTINEL.to_vec()) }
+    Login {
+        user: "ops".into(),
+        password: Secret::new(SENTINEL.to_vec()),
+    }
 }
 
 #[test]
@@ -58,13 +71,18 @@ fn a_refused_login_is_denied_once_and_never_retried_anonymously() {
     let (target, count, t) = peer(|s, f| {
         let mut buf = Vec::new();
         f.next_frame(s, &mut buf);
-        s.write_all(b"-WRONGPASS invalid username-password pair\r\n").unwrap();
+        s.write_all(b"-WRONGPASS invalid username-password pair\r\n")
+            .unwrap();
         while f.next_frame(s, &mut buf) {}
     });
     let e = Session::open(&target, Some(&login())).expect_err("a refused login opened a session");
     assert_eq!(e.code, ErrorCode::Denied, "{}", e.message);
     t.join().unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 1, "the session sent more after a refused login");
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "the session sent more after a refused login"
+    );
 }
 
 #[test]
@@ -101,7 +119,11 @@ fn the_deadline_is_one_for_the_whole_operation() {
     let start = Instant::now();
     let e = Session::open(&target, None).expect_err("a reply past the deadline opened a session");
     assert_eq!(e.code, ErrorCode::Timeout, "{}", e.message);
-    assert!(start.elapsed() < target.timeout + Duration::from_millis(300), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < target.timeout + Duration::from_millis(300),
+        "{:?}",
+        start.elapsed()
+    );
     t.join().unwrap();
 }
 
@@ -117,11 +139,22 @@ fn a_lost_ack_is_unknown_and_the_write_is_sent_once() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("an unanswered write was confirmed");
-    assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
+    let e = session
+        .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+        .expect_err("an unanswered write was confirmed");
+    assert_eq!(
+        (e.code, e.write_outcome),
+        (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)),
+        "{}",
+        e.message
+    );
     drop(session);
     t.join().unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 2, "HELLO and one SET: the write was sent again");
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        2,
+        "HELLO and one SET: the write was sent again"
+    );
 }
 
 /// What each answer to a write says about it: applied, refused, or - when
@@ -139,12 +172,32 @@ fn a_write_s_outcome_is_the_one_the_server_gave() {
         while f.next_frame(s, &mut buf) {}
     });
     let mut session = Session::open(&target, None).unwrap();
-    assert_eq!(session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).unwrap().1, WriteOutcome::Confirmed);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a refused write was confirmed");
-    assert_eq!(e.write_outcome, Some(WriteOutcome::Rejected), "{}", e.message);
+    assert_eq!(
+        session
+            .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+            .unwrap()
+            .1,
+        WriteOutcome::Confirmed
+    );
+    let e = session
+        .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+        .expect_err("a refused write was confirmed");
+    assert_eq!(
+        e.write_outcome,
+        Some(WriteOutcome::Rejected),
+        "{}",
+        e.message
+    );
     std::thread::sleep(target.timeout);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a write past the deadline was sent");
-    assert_eq!((e.code, e.write_outcome), (ErrorCode::Timeout, Some(WriteOutcome::NotSent)), "{}", e.message);
+    let e = session
+        .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+        .expect_err("a write past the deadline was sent");
+    assert_eq!(
+        (e.code, e.write_outcome),
+        (ErrorCode::Timeout, Some(WriteOutcome::NotSent)),
+        "{}",
+        e.message
+    );
     drop(session);
     t.join().unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 3, "HELLO and two SETs");
@@ -154,7 +207,10 @@ fn a_write_s_outcome_is_the_one_the_server_gave() {
 fn a_password_is_never_in_debug() {
     let l = login();
     for shown in [format!("{l:?}"), format!("{:?}", l.password)] {
-        assert!(!shown.contains(std::str::from_utf8(SENTINEL).unwrap()), "{shown}");
+        assert!(
+            !shown.contains(std::str::from_utf8(SENTINEL).unwrap()),
+            "{shown}"
+        );
     }
 }
 
@@ -162,20 +218,45 @@ fn a_password_is_never_in_debug() {
 /// is off or stdin is not a terminal.
 #[test]
 fn no_password_source_fails_before_connecting() {
-    let file = skeg_cli::profile::Profiles { schema_version: 1, ..Default::default() };
-    let flags = skeg_cli::profile::Flags { addr: Some("127.0.0.1:1".into()), user: Some("ops".into()), ..Default::default() };
+    let file = skeg_cli::profile::Profiles {
+        schema_version: 1,
+        ..Default::default()
+    };
+    let flags = skeg_cli::profile::Flags {
+        addr: Some("127.0.0.1:1".into()),
+        user: Some("ops".into()),
+        ..Default::default()
+    };
     let e = skeg_cli::profile::resolve(&flags, &|_| None, &file).unwrap();
     for (no_input, tty) in [(true, true), (true, false), (false, false)] {
-        let refused = credentials(&e, no_input, tty).expect_err("a login with no password source went ahead");
-        assert_eq!(refused.code, ErrorCode::Usage, "no_input={no_input} tty={tty}: {}", refused.message);
+        let refused =
+            credentials(&e, no_input, tty).expect_err("a login with no password source went ahead");
+        assert_eq!(
+            refused.code,
+            ErrorCode::Usage,
+            "no_input={no_input} tty={tty}: {}",
+            refused.message
+        );
     }
-    let anonymous = skeg_cli::profile::Flags { addr: Some("127.0.0.1:1".into()), ..Default::default() };
+    let anonymous = skeg_cli::profile::Flags {
+        addr: Some("127.0.0.1:1".into()),
+        ..Default::default()
+    };
     let e = skeg_cli::profile::resolve(&anonymous, &|_| None, &file).unwrap();
-    assert!(credentials(&e, true, false).unwrap().is_none(), "no user, no login");
+    assert!(
+        credentials(&e, true, false).unwrap().is_none(),
+        "no user, no login"
+    );
 }
 
 /// Read frames until `want` have come or `limit` passes; the count seen.
-fn frames_within(f: &Frames, s: &mut TcpStream, buf: &mut Vec<u8>, want: usize, limit: Duration) -> usize {
+fn frames_within(
+    f: &Frames,
+    s: &mut TcpStream,
+    buf: &mut Vec<u8>,
+    want: usize,
+    limit: Duration,
+) -> usize {
     // A client that has gone leaves a socket whose options may not be set.
     let _ = s.set_read_timeout(Some(limit));
     let deadline = Instant::now() + limit;
@@ -195,14 +276,31 @@ fn a_write_whose_answer_ends_in_eof_is_unknown_and_sent_once() {
         s.shutdown(std::net::Shutdown::Write).unwrap();
         frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
     });
-    let target = Target { timeout: Duration::from_secs(5), ..target };
+    let target = Target {
+        timeout: Duration::from_secs(5),
+        ..target
+    };
     let mut session = Session::open(&target, None).unwrap();
     let start = Instant::now();
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a write answered by EOF was confirmed");
-    assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
-    assert!(start.elapsed() < Duration::from_secs(2), "the EOF was not seen before the deadline");
+    let e = session
+        .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+        .expect_err("a write answered by EOF was confirmed");
+    assert_eq!(
+        (e.code, e.write_outcome),
+        (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)),
+        "{}",
+        e.message
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "the EOF was not seen before the deadline"
+    );
     t.join().unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 2, "HELLO and one SET: the write was sent again");
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        2,
+        "HELLO and one SET: the write was sent again"
+    );
 }
 
 /// A reply past the bound is refused, not returned: a bulk of exactly the
@@ -221,10 +319,17 @@ fn a_reply_past_the_bound_is_refused() {
         let _ = s.write_all(&reply);
         frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
     });
-    let target = Target { timeout: Duration::from_secs(20), ..target };
+    let target = Target {
+        timeout: Duration::from_secs(20),
+        ..target
+    };
     let mut session = Session::open(&target, None).unwrap();
     let r = session.read(&[b"GET".as_slice(), b"k"]);
-    assert!(r.is_err(), "a reply of {} bytes on the wire was returned", payload + 12);
+    assert!(
+        r.is_err(),
+        "a reply of {} bytes on the wire was returned",
+        payload + 12
+    );
     drop(session);
     t.join().unwrap();
 }
@@ -234,7 +339,11 @@ fn a_reply_past_the_bound_is_refused() {
 /// session is not used again.
 #[test]
 fn a_set_answered_with_anything_but_ok_is_not_confirmed() {
-    for reply in [&b"_\r\n"[..], b":1\r\n", b">2\r\n$7\r\nmessage\r\n$1\r\nx\r\n"] {
+    for reply in [
+        &b"_\r\n"[..],
+        b":1\r\n",
+        b">2\r\n$7\r\nmessage\r\n$1\r\nx\r\n",
+    ] {
         let (target, count, t) = peer(move |s, f| {
             let mut buf = Vec::new();
             f.next_frame(s, &mut buf);
@@ -244,18 +353,37 @@ fn a_set_answered_with_anything_but_ok_is_not_confirmed() {
             frames_within(f, s, &mut buf, 3, Duration::from_millis(500));
         });
         let mut session = Session::open(&target, None).unwrap();
-        let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a SET answered out of shape was confirmed");
-        assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown), "{:?}: {}", String::from_utf8_lossy(reply), e.message);
-        assert!(session.read(&[b"PING".as_slice()]).is_err(), "a desynchronized session sent again");
+        let e = session
+            .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+            .expect_err("a SET answered out of shape was confirmed");
+        assert_eq!(
+            e.write_outcome,
+            Some(WriteOutcome::Unknown),
+            "{:?}: {}",
+            String::from_utf8_lossy(reply),
+            e.message
+        );
+        assert!(
+            session.read(&[b"PING".as_slice()]).is_err(),
+            "a desynchronized session sent again"
+        );
         drop(session);
         t.join().unwrap();
-        assert_eq!(count.load(Ordering::SeqCst), 2, "{:?}: the session sent after an unrelated answer", String::from_utf8_lossy(reply));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            2,
+            "{:?}: the session sent after an unrelated answer",
+            String::from_utf8_lossy(reply)
+        );
     }
 }
 
 /// A peer that answers HELLO, then each request with the next of `replies`
 /// (raw bytes, possibly in pieces of `piece` bytes), then reads until closed.
-fn answering(replies: Vec<Vec<u8>>, piece: usize) -> (Target, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+fn answering(
+    replies: Vec<Vec<u8>>,
+    piece: usize,
+) -> (Target, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
     peer(move |s, f| {
         let mut buf = Vec::new();
         f.next_frame(s, &mut buf);
@@ -301,10 +429,18 @@ fn the_reply_bound_holds_to_the_byte() {
     let at = agg_over.len() - 2 - 505 - 6;
     agg_over.splice(at + 1..at + 4, *b"505");
     assert_eq!(agg_over.len(), CAP + 1);
-    for (what, reply, ok) in [("bulk at the bound", exact, true), ("bulk one past", over, false), ("aggregate at the bound", agg, true), ("aggregate one past", agg_over, false)] {
+    for (what, reply, ok) in [
+        ("bulk at the bound", exact, true),
+        ("bulk one past", over, false),
+        ("aggregate at the bound", agg, true),
+        ("aggregate one past", agg_over, false),
+    ] {
         let len = reply.len();
         let (target, _, t) = answering(vec![reply], 97);
-        let target = Target { timeout: Duration::from_secs(5), ..target };
+        let target = Target {
+            timeout: Duration::from_secs(5),
+            ..target
+        };
         let mut session = Session::open_bounded(&target, None, CAP).unwrap();
         let r = session.read(&[b"GET".as_slice(), b"k"]);
         assert_eq!(r.is_ok(), ok, "{what} ({len} bytes): {r:?}");
@@ -315,7 +451,10 @@ fn the_reply_bound_holds_to_the_byte() {
     let mut session = Session::open_bounded(&target, None, CAP).unwrap();
     let start = Instant::now();
     assert!(session.read(&[b"GET".as_slice(), b"k"]).is_err());
-    assert!(start.elapsed() < Duration::from_millis(300), "the oversized header waited for its payload");
+    assert!(
+        start.elapsed() < Duration::from_millis(300),
+        "the oversized header waited for its payload"
+    );
     drop(session);
     t.join().unwrap();
 }
@@ -333,7 +472,10 @@ fn a_reply_in_pieces_is_scanned_once() {
         }
         let len = reply.len();
         let (target, _, t) = answering(vec![reply], 7);
-        let target = Target { timeout: Duration::from_secs(20), ..target };
+        let target = Target {
+            timeout: Duration::from_secs(20),
+            ..target
+        };
         let mut session = Session::open(&target, None).unwrap();
         let before = session.scan_work();
         session.read(&[b"LRANGE".as_slice(), b"k"]).unwrap();
@@ -341,7 +483,10 @@ fn a_reply_in_pieces_is_scanned_once() {
         drop(session);
         t.join().unwrap();
     }
-    assert!(per_byte.iter().all(|w| *w < 2.0), "scan work per byte {per_byte:?}");
+    assert!(
+        per_byte.iter().all(|w| *w < 2.0),
+        "scan work per byte {per_byte:?}"
+    );
 }
 
 /// A batch is confirmed only whole; a mixed answer is partial, a NOTDURABLE
@@ -349,15 +494,39 @@ fn a_reply_in_pieces_is_scanned_once() {
 #[test]
 fn a_batch_and_a_durability_answer_keep_their_meaning() {
     let mixed = b"*3\r\n+OK\r\n-ERR wrong kind\r\n+OK\r\n".to_vec();
-    let (target, count, t) = answering(vec![b"*2\r\n+OK\r\n+OK\r\n".to_vec(), mixed, b"-NOTDURABLE fsync failed\r\n".to_vec()], 5);
+    let (target, count, t) = answering(
+        vec![
+            b"*2\r\n+OK\r\n+OK\r\n".to_vec(),
+            mixed,
+            b"-NOTDURABLE fsync failed\r\n".to_vec(),
+        ],
+        5,
+    );
     let mut session = Session::open(&target, None).unwrap();
-    let batch = |n| [b"MSET".as_slice()].into_iter().chain(std::iter::repeat_n(b"k".as_slice(), n)).collect::<Vec<_>>();
-    assert_eq!(session.mutate(&batch(2), &ack_batch(2, ack_ok)).unwrap().1, WriteOutcome::Confirmed);
-    let e = session.mutate(&batch(3), &ack_batch(3, ack_ok)).expect_err("a mixed batch was confirmed");
+    let batch = |n| {
+        [b"MSET".as_slice()]
+            .into_iter()
+            .chain(std::iter::repeat_n(b"k".as_slice(), n))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        session.mutate(&batch(2), &ack_batch(2, ack_ok)).unwrap().1,
+        WriteOutcome::Confirmed
+    );
+    let e = session
+        .mutate(&batch(3), &ack_batch(3, ack_ok))
+        .expect_err("a mixed batch was confirmed");
     assert_eq!(e.code, ErrorCode::Partial, "{}", e.message);
     assert!(e.message.contains("1 of 3"), "{}", e.message);
-    let e = session.mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok).expect_err("a NOTDURABLE answer was confirmed");
-    assert_eq!((e.code, e.write_outcome), (ErrorCode::Partial, Some(WriteOutcome::Confirmed)), "{}", e.message);
+    let e = session
+        .mutate(&[b"SET".as_slice(), b"k", b"v"], &ack_ok)
+        .expect_err("a NOTDURABLE answer was confirmed");
+    assert_eq!(
+        (e.code, e.write_outcome),
+        (ErrorCode::Partial, Some(WriteOutcome::Confirmed)),
+        "{}",
+        e.message
+    );
     assert!(session.usable());
     assert_eq!(ack_ok(&skeg_resp3::Frame::Null), Ack::Unrelated);
     drop(session);
@@ -378,16 +547,36 @@ fn a_write_cut_short_ends_the_session() {
         let mut rest = Vec::new();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let _ = s.read_to_end(&mut rest);
-        assert!(!rest.windows(4).any(|w| w == b"PING"), "a request was sent on a session cut short");
+        assert!(
+            !rest.windows(4).any(|w| w == b"PING"),
+            "a request was sent on a session cut short"
+        );
     });
-    let target = Target { timeout: Duration::from_secs(2), ..target };
+    let target = Target {
+        timeout: Duration::from_secs(2),
+        ..target
+    };
     let big = vec![b'v'; 32 << 20];
     let mut session = Session::open(&target, None).unwrap();
-    let e = session.mutate(&[b"SET".as_slice(), b"k", &big], &ack_ok).expect_err("a write cut short was confirmed");
-    assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown), "{}", e.message);
+    let e = session
+        .mutate(&[b"SET".as_slice(), b"k", &big], &ack_ok)
+        .expect_err("a write cut short was confirmed");
+    assert_eq!(
+        e.write_outcome,
+        Some(WriteOutcome::Unknown),
+        "{}",
+        e.message
+    );
     assert!(!session.usable());
-    let again = session.read(&[b"PING".as_slice()]).expect_err("a cut-short session sent again");
-    assert_eq!(again.write_outcome, Some(WriteOutcome::NotSent), "{}", again.message);
+    let again = session
+        .read(&[b"PING".as_slice()])
+        .expect_err("a cut-short session sent again");
+    assert_eq!(
+        again.write_outcome,
+        Some(WriteOutcome::NotSent),
+        "{}",
+        again.message
+    );
     drop(session);
     t.join().unwrap();
 }
@@ -402,7 +591,11 @@ fn a_batch_answer_keeps_applied_refused_and_durability_apart() {
     let nd = || Frame::Error("NOTDURABLE fsync failed".into());
     let err = || Frame::Error("ERR wrong kind".into());
     let judge = |items: Vec<Frame>| ack_batch(items.len(), ack_ok)(&Frame::Array(items));
-    assert!(matches!(judge(vec![nd(), nd()]), Ack::NotDurable(_)), "all not durable: {:?}", judge(vec![nd(), nd()]));
+    assert!(
+        matches!(judge(vec![nd(), nd()]), Ack::NotDurable(_)),
+        "all not durable: {:?}",
+        judge(vec![nd(), nd()])
+    );
     match judge(vec![ok(), nd()]) {
         Ack::NotDurable(m) => assert!(!m.contains("not applied"), "{m}"),
         other => panic!("applied, one not durable: {other:?}"),
@@ -410,7 +603,10 @@ fn a_batch_answer_keeps_applied_refused_and_durability_apart() {
     assert!(matches!(judge(vec![err(), err()]), Ack::Rejected(_)));
     assert_eq!(judge(vec![ok(), ok()]), Ack::Confirmed);
     match judge(vec![ok(), err(), nd()]) {
-        Ack::Partial(m) => assert!(m.contains("1 of 3 not applied") && m.contains("1 of 3 applied but not durable"), "{m}"),
+        Ack::Partial(m) => assert!(
+            m.contains("1 of 3 not applied") && m.contains("1 of 3 applied but not durable"),
+            "{m}"
+        ),
         other => panic!("mixed: {other:?}"),
     }
 }
@@ -432,32 +628,65 @@ fn a_batch_with_an_uncertain_item_is_uncertain() {
     let ok = || Frame::Simple("OK".into());
     let unc = || Frame::Error("ERR uncertain: storage".into());
     let err = || Frame::Error("ERR wrong kind".into());
-    let judge = |items: Vec<Frame>| ack_batch(items.len(), item_with_uncertain)(&Frame::Array(items));
-    assert!(matches!(judge(vec![unc()]), Ack::Uncertain(_)), "{:?}", judge(vec![unc()]));
+    let judge =
+        |items: Vec<Frame>| ack_batch(items.len(), item_with_uncertain)(&Frame::Array(items));
+    assert!(
+        matches!(judge(vec![unc()]), Ack::Uncertain(_)),
+        "{:?}",
+        judge(vec![unc()])
+    );
     match judge(vec![ok(), unc()]) {
-        Ack::Uncertain(m) => assert!(m.contains("1 of 2 applied") && m.contains("1 of 2 unknown"), "{m}"),
+        Ack::Uncertain(m) => assert!(
+            m.contains("1 of 2 applied") && m.contains("1 of 2 unknown"),
+            "{m}"
+        ),
         other => panic!("applied and unknown: {other:?}"),
     }
     match judge(vec![err(), unc()]) {
         Ack::Uncertain(m) => assert!(m.contains("1 of 2 not applied"), "{m}"),
         other => panic!("refused and unknown: {other:?}"),
     }
-    assert_eq!(judge(vec![Frame::Null, unc()]), Ack::Unrelated, "an item out of shape is a stream out of step");
+    assert_eq!(
+        judge(vec![Frame::Null, unc()]),
+        Ack::Unrelated,
+        "an item out of shape is a stream out of step"
+    );
 }
 
 /// Through a session: an uncertain batch is unknown (exit 6) and the session
 /// stays usable; an unrelated answer leaves it unusable.
 #[test]
 fn uncertainty_keeps_the_session_desync_ends_it() {
-    let (target, _, t) = answering(vec![b"*2\r\n+OK\r\n-ERR uncertain: storage\r\n".to_vec(), b"*1\r\n_\r\n".to_vec()], 64);
+    let (target, _, t) = answering(
+        vec![
+            b"*2\r\n+OK\r\n-ERR uncertain: storage\r\n".to_vec(),
+            b"*1\r\n_\r\n".to_vec(),
+        ],
+        64,
+    );
     let mut session = Session::open(&target, None).unwrap();
     let args = [b"MSET".as_slice(), b"a", b"b"];
-    let e = session.mutate(&args, &ack_batch(2, item_with_uncertain)).expect_err("an uncertain batch was confirmed");
-    assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)), "{}", e.message);
-    assert!(session.usable(), "an uncertain answer, in step, ended the session");
-    let e = session.mutate(&args[..2], &ack_batch(1, item_with_uncertain)).expect_err("an unrelated answer was confirmed");
+    let e = session
+        .mutate(&args, &ack_batch(2, item_with_uncertain))
+        .expect_err("an uncertain batch was confirmed");
+    assert_eq!(
+        (e.code, e.write_outcome),
+        (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)),
+        "{}",
+        e.message
+    );
+    assert!(
+        session.usable(),
+        "an uncertain answer, in step, ended the session"
+    );
+    let e = session
+        .mutate(&args[..2], &ack_batch(1, item_with_uncertain))
+        .expect_err("an unrelated answer was confirmed");
     assert_eq!(e.write_outcome, Some(WriteOutcome::Unknown));
-    assert!(!session.usable(), "an answer out of shape left the session usable");
+    assert!(
+        !session.usable(),
+        "an answer out of shape left the session usable"
+    );
     drop(session);
     t.join().unwrap();
 }

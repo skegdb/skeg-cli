@@ -21,12 +21,12 @@ pub mod error;
 pub mod index;
 pub mod inspect;
 pub mod kv;
+mod lock;
 pub mod maintenance;
 pub mod output;
 pub mod profile;
 pub mod quota;
 pub mod reply_error;
-mod lock;
 pub mod resp;
 pub mod server;
 pub mod session;
@@ -250,7 +250,9 @@ pub fn check_index_name(name: &str) -> io::Result<()> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("index name must be 1-{MAX_INDEX_NAME_LEN} bytes of [A-Za-z0-9._-] with no '..'"),
+            format!(
+                "index name must be 1-{MAX_INDEX_NAME_LEN} bytes of [A-Za-z0-9._-] with no '..'"
+            ),
         ))
     }
 }

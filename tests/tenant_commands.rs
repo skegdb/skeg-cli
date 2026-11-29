@@ -37,7 +37,9 @@ fn peer(reply: &'static [u8]) -> (String, Arc<Mutex<Vec<String>>>) {
                         Ok(n) => buf.extend_from_slice(&b[..n]),
                     }
                 };
-                let skeg_resp3::Frame::Array(a) = frame else { break };
+                let skeg_resp3::Frame::Array(a) = frame else {
+                    break;
+                };
                 let name = skeg_cli::resp::text(&a[0]);
                 s2.lock().unwrap().push(name.clone());
                 let reply: &[u8] = if name == "HELLO" { HELLO } else { reply };
@@ -56,7 +58,18 @@ fn peer(reply: &'static [u8]) -> (String, Arc<Mutex<Vec<String>>>) {
 fn on_pty(args: &[&str]) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
     let (mut m, mut s) = (0, 0);
     // SAFETY: openpty writes two new descriptors; the other arguments may be null.
-    assert_eq!(unsafe { libc::openpty(&raw mut m, &raw mut s, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &raw mut m,
+                &raw mut s,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
     // SAFETY: both descriptors are new and owned here.
     let (master, slave) = unsafe { (File::from_raw_fd(m), File::from_raw_fd(s)) };
     let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
@@ -66,7 +79,9 @@ fn on_pty(args: &[&str]) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
             c.env_remove(k);
         }
     }
-    c.stdin(Stdio::from(slave.try_clone().unwrap())).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // SAFETY: setsid and the TIOCSCTTY ioctl on fd 0 are async-signal-safe and
     // touch no memory of the parent.
     unsafe {
@@ -96,7 +111,11 @@ fn on_pty(args: &[&str]) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
 fn wait_for(shown: &Mutex<Vec<u8>>, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !String::from_utf8_lossy(&shown.lock().unwrap()).contains(text) {
-        assert!(Instant::now() < deadline, "never shown: {text:?}; shown {:?}", String::from_utf8_lossy(&shown.lock().unwrap()));
+        assert!(
+            Instant::now() < deadline,
+            "never shown: {text:?}; shown {:?}",
+            String::from_utf8_lossy(&shown.lock().unwrap())
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -122,10 +141,15 @@ fn client_config(dir: &std::path::Path, addr: &str) -> String {
     p.display().to_string()
 }
 
-
 fn tenant(addr: &str, args: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
-    c.arg("tenant").args(args).args(["--addr", addr, "--client-config", "/nonexistent/skeg-tenant/client.json", "--json"]);
+    c.arg("tenant").args(args).args([
+        "--addr",
+        addr,
+        "--client-config",
+        "/nonexistent/skeg-tenant/client.json",
+        "--json",
+    ]);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("SKEG_") {
             c.env_remove(k);
@@ -142,13 +166,33 @@ fn count(sent: &Mutex<Vec<String>>, name: &str) -> usize {
 fn erase_and_delete_name_their_figures_for_what_they_count() {
     let (addr, _) = peer(b"*2\r\n:16\r\n:0\r\n");
     let o = tenant(&addr, &["erase", "acme", "--yes"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let d: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!((d["data"]["vindex_shard_drops"].as_u64(), d["data"]["keys_erased"].as_u64()), (Some(16), Some(0)), "{d}");
-    assert!(d["data"].get("indexes").is_none(), "the shard drops were called indexes: {d}");
+    assert_eq!(
+        (
+            d["data"]["vindex_shard_drops"].as_u64(),
+            d["data"]["keys_erased"].as_u64()
+        ),
+        (Some(16), Some(0)),
+        "{d}"
+    );
+    assert!(
+        d["data"].get("indexes").is_none(),
+        "the shard drops were called indexes: {d}"
+    );
     let (addr, _) = peer(b"*3\r\n:0\r\n:0\r\n:1\r\n");
     let o = tenant(&addr, &["delete", "acme", "--yes"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let d: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(d["data"]["logins_removed"].as_u64(), Some(1), "{d}");
 }
@@ -181,9 +225,18 @@ fn a_delete_that_stops_after_the_revocation_is_applied_in_part() {
 #[test]
 fn a_lost_or_unreadable_answer_is_unknown_and_not_resent() {
     for (what, reply) in [("lost", &b""[..]), ("unreadable", b"*1\r\n:16\r\n")] {
-        let (addr, sent) = if reply.is_empty() { peer_closing() } else { peer(reply) };
+        let (addr, sent) = if reply.is_empty() {
+            peer_closing()
+        } else {
+            peer(reply)
+        };
         let o = tenant(&addr, &["erase", "acme", "--yes"]);
-        assert_eq!(o.status.code(), Some(6), "{what}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(
+            o.status.code(),
+            Some(6),
+            "{what}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(count(&sent, "SKEG.TENANT.ERASE"), 1, "{what}: sent again");
     }
@@ -224,13 +277,25 @@ fn peer_closing() -> (String, Arc<Mutex<Vec<String>>>) {
 #[test]
 fn nothing_is_sent_without_a_confirmation() {
     let (addr, sent) = peer(b"*2\r\n:0\r\n:0\r\n");
-    for args in [vec!["erase", "acme"], vec!["delete", "acme"], vec!["delete", "acme", "--no-input"]] {
+    for args in [
+        vec!["erase", "acme"],
+        vec!["delete", "acme"],
+        vec!["delete", "acme", "--no-input"],
+    ] {
         let o = tenant(&addr, &args);
-        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(
+            o.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
-    assert!(sent.lock().unwrap().is_empty(), "sent without a confirmation: {:?}", sent.lock().unwrap());
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "sent without a confirmation: {:?}",
+        sent.lock().unwrap()
+    );
 }
-
 
 /// On a terminal: the question says which command it is (erase leaves the
 /// logins, delete revokes them); a no sends nothing; a yes goes to the target
@@ -242,20 +307,37 @@ fn the_terminal_confirmation_names_the_command_and_its_target() {
     let cfg = client_config(dir.path(), &asked);
     let (child, master, shown) = on_pty(&["tenant", "erase", "acme", "--client-config", &cfg]);
     wait_for(&shown, "[y/N]");
-    assert!(String::from_utf8_lossy(&shown.lock().unwrap()).contains("not revoked"), "erase did not say it keeps the logins");
+    assert!(
+        String::from_utf8_lossy(&shown.lock().unwrap()).contains("not revoked"),
+        "erase did not say it keeps the logins"
+    );
     (&master).write_all(b"n\n").unwrap();
     assert!(!ended(child).success());
     let (child, master, shown) = on_pty(&["tenant", "delete", "acme", "--client-config", &cfg]);
     wait_for(&shown, "[y/N]");
-    assert!(String::from_utf8_lossy(&shown.lock().unwrap()).contains("revoked"), "delete did not say it revokes");
+    assert!(
+        String::from_utf8_lossy(&shown.lock().unwrap()).contains("revoked"),
+        "delete did not say it revokes"
+    );
     let (other, at_other) = peer(b"*3\r\n:0\r\n:0\r\n:1\r\n");
     client_config(dir.path(), &other);
     (&master).write_all(b"y\n").unwrap();
     assert!(ended(child).success());
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(count(&at_asked, "SKEG.TENANT.ERASE"), 0, "a no sent the erase");
-    assert_eq!(count(&at_asked, "SKEG.TENANT.DELETE"), 1, "the delete missed the target the question named");
-    assert!(at_other.lock().unwrap().is_empty(), "the delete reached another target");
+    assert_eq!(
+        count(&at_asked, "SKEG.TENANT.ERASE"),
+        0,
+        "a no sent the erase"
+    );
+    assert_eq!(
+        count(&at_asked, "SKEG.TENANT.DELETE"),
+        1,
+        "the delete missed the target the question named"
+    );
+    assert!(
+        at_other.lock().unwrap().is_empty(),
+        "the delete reached another target"
+    );
 }
 
 /// An erase refusal is read by its code: an authority refusal applied
@@ -265,11 +347,17 @@ fn an_erase_refusal_is_read_by_its_code() {
     // Serve mode reaches the wire without a code: not read, so the erase is
     // reported in part and repeatable, never as nothing applied.
     let (addr, _) = peer(b"-ERR storage error: server is in serve mode (read-only)\r\n");
-    assert_eq!(tenant(&addr, &["erase", "acme", "--yes"]).status.code(), Some(3));
+    assert_eq!(
+        tenant(&addr, &["erase", "acme", "--yes"]).status.code(),
+        Some(3)
+    );
     let (addr, _) = peer(b"-ERR [DENIED] admin privileges required\r\n");
     let o = tenant(&addr, &["erase", "acme", "--yes"]);
     let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap();
     assert_eq!(e["error"]["write_outcome"], "rejected", "{e}");
     let (addr, _) = peer(b"-ERR storage error: disk full\r\n");
-    assert_eq!(tenant(&addr, &["erase", "acme", "--yes"]).status.code(), Some(3));
+    assert_eq!(
+        tenant(&addr, &["erase", "acme", "--yes"]).status.code(),
+        Some(3)
+    );
 }

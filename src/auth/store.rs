@@ -42,15 +42,27 @@ fn err(kind: io::ErrorKind, msg: impl Into<String>) -> io::Error {
 /// # Errors
 ///
 /// The store exists, a name or the cost is invalid, or the save fails.
-pub fn init(store: &Path, admin_user: &str, admin_tenant: &str, password: &[u8], cost: &Argon2Args) -> io::Result<()> {
+pub fn init(
+    store: &Path,
+    admin_user: &str,
+    admin_tenant: &str,
+    password: &[u8],
+    cost: &Argon2Args,
+) -> io::Result<()> {
     check_name("user", admin_user)?;
     let tenant = tenant_id(admin_tenant)?;
     let params = params(cost)?;
     let _lock = lock(store)?;
     if inspect_file(store)?.is_some() {
-        return Err(err(io::ErrorKind::AlreadyExists, format!("{} exists: init never overwrites a store", store.display())));
+        return Err(err(
+            io::ErrorKind::AlreadyExists,
+            format!("{} exists: init never overwrites a store", store.display()),
+        ));
     }
-    commit(store, &[(admin_user.to_owned(), tenant, hash(password, params)?)])
+    commit(
+        store,
+        &[(admin_user.to_owned(), tenant, hash(password, params)?)],
+    )
 }
 
 /// Add `user` in `tenant`.
@@ -58,7 +70,13 @@ pub fn init(store: &Path, admin_user: &str, admin_tenant: &str, password: &[u8],
 /// # Errors
 ///
 /// No store, a damaged store, the user exists, or the save fails.
-pub fn create(store: &Path, user: &str, tenant: &str, password: &[u8], cost: &Argon2Args) -> io::Result<()> {
+pub fn create(
+    store: &Path,
+    user: &str,
+    tenant: &str,
+    password: &[u8],
+    cost: &Argon2Args,
+) -> io::Result<()> {
     check_name("user", user)?;
     let tenant = tenant_id(tenant)?;
     let params = params(cost)?;
@@ -66,7 +84,10 @@ pub fn create(store: &Path, user: &str, tenant: &str, password: &[u8], cost: &Ar
     let _lock = lock(store)?;
     let (mut records, _) = load(store)?;
     if records.iter().any(|(u, _, _)| u == user) {
-        return Err(err(io::ErrorKind::AlreadyExists, format!("user {user:?} exists: use 'auth user passwd'")));
+        return Err(err(
+            io::ErrorKind::AlreadyExists,
+            format!("user {user:?} exists: use 'auth user passwd'"),
+        ));
     }
     records.push((user.to_owned(), tenant, hash(password, params)?));
     commit(store, &records)
@@ -82,7 +103,10 @@ pub fn passwd(store: &Path, user: &str, password: &[u8], cost: &Argon2Args) -> i
     require(store)?;
     let _lock = lock(store)?;
     let (mut records, _) = load(store)?;
-    let at = records.iter().position(|(u, _, _)| u == user).ok_or_else(|| no_user(user))?;
+    let at = records
+        .iter()
+        .position(|(u, _, _)| u == user)
+        .ok_or_else(|| no_user(user))?;
     records[at].2 = hash(password, params)?;
     commit(store, &records)
 }
@@ -96,7 +120,10 @@ pub fn delete(store: &Path, user: &str) -> io::Result<()> {
     require(store)?;
     let _lock = lock(store)?;
     let (mut records, _) = load(store)?;
-    let at = records.iter().position(|(u, _, _)| u == user).ok_or_else(|| no_user(user))?;
+    let at = records
+        .iter()
+        .position(|(u, _, _)| u == user)
+        .ok_or_else(|| no_user(user))?;
     records.remove(at);
     commit(store, &records)
 }
@@ -141,11 +168,20 @@ fn require(store: &Path) -> io::Result<()> {
 }
 
 fn no_store(path: &Path) -> io::Error {
-    err(io::ErrorKind::NotFound, format!("no auth store at {}; create it with 'auth init'", path.display()))
+    err(
+        io::ErrorKind::NotFound,
+        format!(
+            "no auth store at {}; create it with 'auth init'",
+            path.display()
+        ),
+    )
 }
 
 fn no_user(user: &str) -> io::Error {
-    err(io::ErrorKind::NotFound, format!("no user {user:?} in the store"))
+    err(
+        io::ErrorKind::NotFound,
+        format!("no user {user:?} in the store"),
+    )
 }
 
 fn lib(e: impl std::fmt::Display) -> io::Error {
@@ -153,11 +189,16 @@ fn lib(e: impl std::fmt::Display) -> io::Error {
 }
 
 fn check_name(what: &str, name: &str) -> io::Result<()> {
-    let ok = !name.is_empty() && name.len() <= MAX_NAME && !name.chars().any(|c| c.is_control() || c.is_whitespace());
+    let ok = !name.is_empty()
+        && name.len() <= MAX_NAME
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace());
     if ok {
         Ok(())
     } else {
-        Err(err(io::ErrorKind::InvalidInput, format!("a {what} name is 1-{MAX_NAME} bytes with no spaces or control characters")))
+        Err(err(
+            io::ErrorKind::InvalidInput,
+            format!("a {what} name is 1-{MAX_NAME} bytes with no spaces or control characters"),
+        ))
     }
 }
 
@@ -165,7 +206,10 @@ fn tenant_id(name: &str) -> io::Result<TenantId> {
     check_name("tenant", name)?;
     let id = TenantId::from_name(name);
     if id.is_zero() {
-        return Err(err(io::ErrorKind::InvalidInput, "that tenant name hashes to id zero, which no tenant may have"));
+        return Err(err(
+            io::ErrorKind::InvalidInput,
+            "that tenant name hashes to id zero, which no tenant may have",
+        ));
     }
     Ok(id)
 }
@@ -179,11 +223,18 @@ fn params(cost: &Argon2Args) -> io::Result<Argon2Params> {
         cost.parallelism.unwrap_or(d.p_cost()),
         None,
     )
-    .map_err(|e| err(io::ErrorKind::InvalidInput, format!("invalid Argon2 cost: {e}")))
+    .map_err(|e| {
+        err(
+            io::ErrorKind::InvalidInput,
+            format!("invalid Argon2 cost: {e}"),
+        )
+    })
 }
 
 fn hash(password: &[u8], params: Argon2Params) -> io::Result<String> {
-    hash_password_with(password, params).map(|h: PasswordHash| h.0).map_err(lib)
+    hash_password_with(password, params)
+        .map(|h: PasswordHash| h.0)
+        .map_err(lib)
 }
 
 /// `Ok(None)` when nothing is at `path`; an error for a link, a non-file, a
@@ -203,10 +254,16 @@ fn inspect_file(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
 /// second lease, beside it.
 fn check_file(path: &Path, m: &std::fs::Metadata) -> io::Result<()> {
     if m.file_type().is_symlink() {
-        return Err(err(io::ErrorKind::InvalidInput, format!("{} is a symlink; name the store itself", path.display())));
+        return Err(err(
+            io::ErrorKind::InvalidInput,
+            format!("{} is a symlink; name the store itself", path.display()),
+        ));
     }
     if !m.is_file() {
-        return Err(err(io::ErrorKind::InvalidInput, format!("{} is not a regular file", path.display())));
+        return Err(err(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
     }
     #[cfg(unix)]
     {
@@ -215,14 +272,21 @@ fn check_file(path: &Path, m: &std::fs::Metadata) -> io::Result<()> {
         if mode & 0o077 != 0 {
             return Err(err(
                 io::ErrorKind::PermissionDenied,
-                format!("{} has mode {mode:04o}: an auth store must be private to its owner (0600)", path.display()),
+                format!(
+                    "{} has mode {mode:04o}: an auth store must be private to its owner (0600)",
+                    path.display()
+                ),
             ));
         }
         use std::os::unix::fs::MetadataExt;
         if m.nlink() != 1 {
             return Err(err(
                 io::ErrorKind::InvalidInput,
-                format!("{} has another name ({} links): a store has one name, so one lease guards it", path.display(), m.nlink()),
+                format!(
+                    "{} has another name ({} links): a store has one name, so one lease guards it",
+                    path.display(),
+                    m.nlink()
+                ),
             ));
         }
     }
@@ -246,24 +310,51 @@ fn load(path: &Path) -> io::Result<(Records, Vec<Login>)> {
     check_file(path, &file.metadata()?)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    let records = decode(&bytes).map_err(|why| err(io::ErrorKind::InvalidData, format!("{}: {why}", path.display())))?;
+    let records = decode(&bytes).map_err(|why| {
+        err(
+            io::ErrorKind::InvalidData,
+            format!("{}: {why}", path.display()),
+        )
+    })?;
     file.seek(SeekFrom::Start(0))?;
-    let store = AuthStore::read_open(path, &mut file).map_err(|e| err(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?;
+    let store = AuthStore::read_open(path, &mut file).map_err(|e| {
+        err(
+            io::ErrorKind::InvalidData,
+            format!("{}: {e}", path.display()),
+        )
+    })?;
     let agrees = store.len() == records.len()
         && records.iter().all(|(user, tenant, hash)| {
-            store.get(user).is_some_and(|r| r.tenant == *tenant && r.hash.0 == *hash)
+            store
+                .get(user)
+                .is_some_and(|r| r.tenant == *tenant && r.hash.0 == *hash)
         });
     if !agrees {
-        return Err(err(io::ErrorKind::InvalidData, format!("{}: the library reads these bytes differently", path.display())));
+        return Err(err(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{}: the library reads these bytes differently",
+                path.display()
+            ),
+        ));
     }
-    let mut logins: Vec<Login> = records.iter().map(|(user, tenant, _)| Login { user: user.clone(), tenant: tenant.to_string() }).collect();
+    let mut logins: Vec<Login> = records
+        .iter()
+        .map(|(user, tenant, _)| Login {
+            user: user.clone(),
+            tenant: tenant.to_string(),
+        })
+        .collect();
     logins.sort_by(|a, b| a.user.cmp(&b.user));
     Ok((records, logins))
 }
 
 /// [`decode`]'s inverse.
 fn encode(records: &[(String, TenantId, String)]) -> io::Result<Vec<u8>> {
-    let len = |n: usize| u32::try_from(n).map_err(|_| err(io::ErrorKind::InvalidInput, "a store field is over 4 GiB"));
+    let len = |n: usize| {
+        u32::try_from(n)
+            .map_err(|_| err(io::ErrorKind::InvalidInput, "a store field is over 4 GiB"))
+    };
     let mut out = MAGIC.to_vec();
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&len(records.len())?.to_le_bytes());
@@ -283,7 +374,11 @@ fn encode(records: &[(String, TenantId, String)]) -> io::Result<Vec<u8>> {
 /// then per record `[crc32c][tenant 16][u32 user_len][u32 hash_len][user][hash]`,
 /// the checksum over everything after it.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, TenantId, String)>, String> {
-    let u32_at = |off: usize| -> Option<u32> { Some(u32::from_le_bytes(bytes.get(off..off.checked_add(4)?)?.try_into().ok()?)) };
+    let u32_at = |off: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            bytes.get(off..off.checked_add(4)?)?.try_into().ok()?,
+        ))
+    };
     if bytes.get(..8) != Some(MAGIC.as_slice()) {
         return Err("not an auth store (bad magic)".to_owned());
     }
@@ -301,23 +396,34 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, TenantId, String)>, St
     for i in 0..n {
         let crc = u32_at(off).ok_or(format!("record {i} truncated"))?;
         let body = off + 4;
-        let tenant: [u8; 16] = bytes.get(body..body + 16).ok_or(format!("record {i} truncated"))?.try_into().unwrap_or([0; 16]);
+        let tenant: [u8; 16] = bytes
+            .get(body..body + 16)
+            .ok_or(format!("record {i} truncated"))?
+            .try_into()
+            .unwrap_or([0; 16]);
         let user_len = u32_at(body + 16).ok_or(format!("record {i} truncated"))? as usize;
         let hash_len = u32_at(body + 20).ok_or(format!("record {i} truncated"))? as usize;
         let user_at = body + 24;
-        let end = user_at.checked_add(user_len).and_then(|e| e.checked_add(hash_len)).filter(|&e| e <= bytes.len());
+        let end = user_at
+            .checked_add(user_len)
+            .and_then(|e| e.checked_add(hash_len))
+            .filter(|&e| e <= bytes.len());
         let end = end.ok_or(format!("record {i} truncated"))?;
         if crc32c::crc32c(&bytes[body..end]) != crc {
             return Err(format!("record {i}: checksum mismatch"));
         }
-        let user = std::str::from_utf8(&bytes[user_at..user_at + user_len]).map_err(|_| format!("record {i}: user is not UTF-8"))?;
-        let hash = std::str::from_utf8(&bytes[user_at + user_len..end]).map_err(|_| format!("record {i}: hash is not UTF-8"))?;
+        let user = std::str::from_utf8(&bytes[user_at..user_at + user_len])
+            .map_err(|_| format!("record {i}: user is not UTF-8"))?;
+        let hash = std::str::from_utf8(&bytes[user_at + user_len..end])
+            .map_err(|_| format!("record {i}: hash is not UTF-8"))?;
         let tenant = TenantId::from_bytes(tenant);
         if tenant.is_zero() {
             return Err(format!("record {i}: user {user:?} has tenant id zero"));
         }
         if out.iter().any(|(u, _, _)| u == user) {
-            return Err(format!("user {user:?} is recorded twice; the server keeps only one of them"));
+            return Err(format!(
+                "user {user:?} is recorded twice; the server keeps only one of them"
+            ));
         }
         out.push((user.to_owned(), tenant, hash.to_owned()));
         off = end;
@@ -334,7 +440,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, TenantId, String)>, St
 /// runs, and a server does not start while a write holds it.
 /// The refusal does not name who holds it: a server or a CLI, it cannot tell.
 pub(crate) fn lock(store: &Path) -> io::Result<File> {
-    let mut name = store.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, "the store path has no file name"))?.to_owned();
+    let mut name = store
+        .file_name()
+        .ok_or_else(|| {
+            err(
+                io::ErrorKind::InvalidInput,
+                "the store path has no file name",
+            )
+        })?
+        .to_owned();
     name.push(".lock");
     let path: PathBuf = store.with_file_name(name);
     let mut opts = OpenOptions::new();
@@ -347,7 +461,10 @@ pub(crate) fn lock(store: &Path) -> io::Result<File> {
     let file = opts.open(&path)?;
     crate::lock::try_lock(&file, crate::lock::Mode::Exclusive).map_err(|e| {
         if e.kind() == io::ErrorKind::WouldBlock {
-            err(io::ErrorKind::WouldBlock, format!("{} is locked by another process", path.display()))
+            err(
+                io::ErrorKind::WouldBlock,
+                format!("{} is locked by another process", path.display()),
+            )
         } else {
             e
         }
@@ -371,9 +488,21 @@ fn commit(store: &Path, records: &[(String, TenantId, String)]) -> io::Result<()
     commit_with(store, &encode(records)?, &mut |_| Ok(()))
 }
 
-fn commit_with(store: &Path, bytes: &[u8], fault: &mut dyn FnMut(Phase) -> io::Result<()>) -> io::Result<()> {
+fn commit_with(
+    store: &Path,
+    bytes: &[u8],
+    fault: &mut dyn FnMut(Phase) -> io::Result<()>,
+) -> io::Result<()> {
     use std::io::Write;
-    let mut name = store.file_name().ok_or_else(|| err(io::ErrorKind::InvalidInput, "the store path has no file name"))?.to_owned();
+    let mut name = store
+        .file_name()
+        .ok_or_else(|| {
+            err(
+                io::ErrorKind::InvalidInput,
+                "the store path has no file name",
+            )
+        })?
+        .to_owned();
     name.push(".tmp");
     let tmp = store.with_file_name(name);
     let mut publish = || -> io::Result<()> {
@@ -399,7 +528,9 @@ fn commit_with(store: &Path, bytes: &[u8], fault: &mut dyn FnMut(Phase) -> io::R
     };
     if let Err(e) = publish() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(io::Error::other(format!("not saved: {e}; the previous store is still in place")));
+        return Err(io::Error::other(format!(
+            "not saved: {e}; the previous store is still in place"
+        )));
     }
     let dir = match store.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
@@ -450,8 +581,16 @@ mod tests {
         assert!(dup.contains("recorded twice"), "{dup}");
         let mut trailing = file(std::slice::from_ref(&a));
         trailing.push(0);
-        assert!(decode(&trailing).unwrap_err().contains("after the last record"));
-        assert!(decode(&file(&[record("z", [0; 16], "h")])).unwrap_err().contains("tenant id zero"));
+        assert!(
+            decode(&trailing)
+                .unwrap_err()
+                .contains("after the last record")
+        );
+        assert!(
+            decode(&file(&[record("z", [0; 16], "h")]))
+                .unwrap_err()
+                .contains("tenant id zero")
+        );
         let mut flipped = file(&[b]);
         let last = flipped.len() - 1;
         flipped[last] ^= 1;
@@ -461,12 +600,23 @@ mod tests {
     #[test]
     fn encode_is_what_decode_and_the_library_read() {
         let records: Records = vec![
-            ("alice".to_owned(), TenantId::from_bytes([1; 16]), "h1".to_owned()),
-            ("bob".to_owned(), TenantId::from_bytes([2; 16]), String::new()),
+            (
+                "alice".to_owned(),
+                TenantId::from_bytes([1; 16]),
+                "h1".to_owned(),
+            ),
+            (
+                "bob".to_owned(),
+                TenantId::from_bytes([2; 16]),
+                String::new(),
+            ),
         ];
         let bytes = encode(&records).unwrap();
         assert_eq!(decode(&bytes).unwrap(), records);
-        assert_eq!(bytes, file(&[record("alice", [1; 16], "h1"), record("bob", [2; 16], "")]));
+        assert_eq!(
+            bytes,
+            file(&[record("alice", [1; 16], "h1"), record("bob", [2; 16], "")])
+        );
         assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), Records::new());
     }
 
@@ -476,17 +626,43 @@ mod tests {
     fn a_save_failing_at_each_phase_says_what_it_left() {
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("auth.kdb");
-        let old = encode(&[("a".to_owned(), TenantId::from_bytes([1; 16]), "h".to_owned())]).unwrap();
-        let new = encode(&[("b".to_owned(), TenantId::from_bytes([2; 16]), "h".to_owned())]).unwrap();
+        let old = encode(&[(
+            "a".to_owned(),
+            TenantId::from_bytes([1; 16]),
+            "h".to_owned(),
+        )])
+        .unwrap();
+        let new = encode(&[(
+            "b".to_owned(),
+            TenantId::from_bytes([2; 16]),
+            "h".to_owned(),
+        )])
+        .unwrap();
         for at in [Phase::Write, Phase::SyncFile, Phase::Rename, Phase::SyncDir] {
             std::fs::write(&store, &old).unwrap();
-            let e = commit_with(&store, &new, &mut |p| if p == at { Err(io::Error::other("injected")) } else { Ok(()) })
-                .unwrap_err()
-                .to_string();
-            let (prefix, kept) = if at == Phase::SyncDir { ("saved, but", &new) } else { ("not saved", &old) };
-            assert!(e.starts_with(prefix) && e.contains("injected"), "{at:?}: {e}");
+            let e = commit_with(&store, &new, &mut |p| {
+                if p == at {
+                    Err(io::Error::other("injected"))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err()
+            .to_string();
+            let (prefix, kept) = if at == Phase::SyncDir {
+                ("saved, but", &new)
+            } else {
+                ("not saved", &old)
+            };
+            assert!(
+                e.starts_with(prefix) && e.contains("injected"),
+                "{at:?}: {e}"
+            );
             assert_eq!(&std::fs::read(&store).unwrap(), kept, "{at:?}");
-            assert!(!dir.path().join("auth.kdb.tmp").exists(), "{at:?}: a temporary was left");
+            assert!(
+                !dir.path().join("auth.kdb.tmp").exists(),
+                "{at:?}: a temporary was left"
+            );
         }
         commit_with(&store, &new, &mut |_| Ok(())).unwrap();
         assert_eq!(std::fs::read(&store).unwrap(), new);

@@ -30,7 +30,9 @@ pub struct ServerSpec {
 
 impl Default for ServerSpec {
     fn default() -> Self {
-        Self { bin: PathBuf::from("skeg") }
+        Self {
+            bin: PathBuf::from("skeg"),
+        }
     }
 }
 
@@ -61,12 +63,22 @@ impl Server {
 
     /// [`Server::start`], everything from the spawn to the `HELLO 3` answer
     /// within `limit`.
-    fn start_within(spec: &ServerSpec, data_dir: &Path, read_only: bool, limit: Duration) -> io::Result<Self> {
+    fn start_within(
+        spec: &ServerSpec,
+        data_dir: &Path,
+        read_only: bool,
+        limit: Duration,
+    ) -> io::Result<Self> {
         let deadline = Instant::now() + limit;
         let mut cmd = Command::new(&spec.bin);
         cmd.arg("--data-dir")
             .arg(data_dir)
-            .args(["--addr", "127.0.0.1:0", "--mode", if read_only { "serve" } else { "rw" }])
+            .args([
+                "--addr",
+                "127.0.0.1:0",
+                "--mode",
+                if read_only { "serve" } else { "rw" },
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -81,7 +93,10 @@ impl Server {
             }
         }
         let mut child = cmd.spawn().map_err(|e| {
-            io::Error::new(e.kind(), format!("cannot start the server {}: {e}", spec.bin.display()))
+            io::Error::new(
+                e.kind(),
+                format!("cannot start the server {}: {e}", spec.bin.display()),
+            )
         })?;
 
         let stderr = Arc::new(Mutex::new(VecDeque::new()));
@@ -89,7 +104,9 @@ impl Server {
             let tail = Arc::clone(&stderr);
             std::thread::spawn(move || {
                 for line in BufReader::new(err).lines().map_while(Result::ok) {
-                    let mut t = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut t = tail
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if t.len() == STDERR_TAIL {
                         t.pop_front();
                     }
@@ -109,7 +126,12 @@ impl Server {
             });
         }
 
-        let mut server = Self { child: Some(child), addr: String::new(), version: String::new(), stderr };
+        let mut server = Self {
+            child: Some(child),
+            addr: String::new(),
+            version: String::new(),
+            stderr,
+        };
         loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(addr) => {
@@ -120,7 +142,9 @@ impl Server {
                 // one, is what the error names.
                 Err(e) if Instant::now() < deadline => {
                     if let Some(status) = server.child_mut().try_wait()? {
-                        return Err(server.failure(&format!("the server exited at startup ({status})")));
+                        return Err(
+                            server.failure(&format!("the server exited at startup ({status})"))
+                        );
                     }
                     if e == mpsc::RecvTimeoutError::Disconnected {
                         std::thread::sleep(Duration::from_millis(20));
@@ -135,7 +159,9 @@ impl Server {
         }
         let mut conn = Conn::open(&server.addr, left)?;
         let hello = conn.ok("HELLO 3", &["HELLO", "3"])?;
-        let version = resp::field(&hello, "version").map(resp::text).unwrap_or_default();
+        let version = resp::field(&hello, "version")
+            .map(resp::text)
+            .unwrap_or_default();
         if !supported(&version) {
             return Err(server.failure(&format!(
                 "{} is skeg {version:?}; this CLI drives a {SERVER_SERIES}x server",
@@ -202,7 +228,9 @@ impl Server {
     /// Kill the server's process group, reap the server and wait for the
     /// group to be gone: true if it is within [`GROUP_DRAIN`].
     fn end_group(&mut self) -> bool {
-        let Some(mut child) = self.child.take() else { return true };
+        let Some(mut child) = self.child.take() else {
+            return true;
+        };
         let pid = child.id();
         kill_group(pid);
         let _ = child.kill();
@@ -215,8 +243,15 @@ impl Server {
     }
 
     fn failure(&self, what: &str) -> io::Error {
-        let tail = self.stderr.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tail: Vec<&str> = tail.iter().map(String::as_str).filter(|l| !l.contains("<jemalloc>")).collect();
+        let tail = self
+            .stderr
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tail: Vec<&str> = tail
+            .iter()
+            .map(String::as_str)
+            .filter(|l| !l.contains("<jemalloc>"))
+            .collect();
         if tail.is_empty() {
             io::Error::other(what.to_owned())
         } else {
@@ -233,7 +268,9 @@ impl Drop for Server {
 
 /// Whether the CLI speaks to a server announcing `version`.
 pub(crate) fn supported(version: &str) -> bool {
-    version.strip_prefix(SERVER_SERIES).is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+    version
+        .strip_prefix(SERVER_SERIES)
+        .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `bin` as a path: a bare name is looked up on `PATH`, as a spawn would.
@@ -250,7 +287,12 @@ pub(crate) fn resolve(bin: &Path) -> io::Result<PathBuf> {
         .flat_map(std::env::split_paths)
         .map(|d| d.join(bin))
         .find(|p| p.is_file())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is not on PATH", bin.display())))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} is not on PATH", bin.display()),
+            )
+        })
 }
 
 /// The address in the server's `skeg <version> listening on <addr> (...)`
@@ -263,7 +305,8 @@ fn listening_addr(line: &str) -> Option<String> {
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn terminate(child: &mut Child) -> io::Result<()> {
-    let pid = libc::pid_t::try_from(child.id()).map_err(|_| io::Error::other("pid out of range"))?;
+    let pid =
+        libc::pid_t::try_from(child.id()).map_err(|_| io::Error::other("pid out of range"))?;
     // SAFETY: kill(2) takes no pointers. The child is not reaped yet, so its
     // pid cannot have been reused by another process.
     if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
@@ -296,7 +339,9 @@ fn kill_group(_: u32) {}
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn group_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
     // SAFETY: signal 0 only checks that the group exists.
     let r = unsafe { libc::killpg(pid, 0) };
     r == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
@@ -337,7 +382,16 @@ mod tests {
         for v in ["0.8.0", "0.8.12"] {
             assert!(supported(v), "{v}");
         }
-        for v in ["", "0.8", "0.8.", "0.7.9", "0.9.0", "0.80.1", "0.8.0-rc1", "1.0.0"] {
+        for v in [
+            "",
+            "0.8",
+            "0.8.",
+            "0.7.9",
+            "0.9.0",
+            "0.80.1",
+            "0.8.0-rc1",
+            "1.0.0",
+        ] {
             assert!(!supported(v), "{v}");
         }
     }
@@ -356,12 +410,24 @@ mod tests {
     fn running(spec: &ServerSpec) -> Server {
         let ready = spec.bin.with_extension("ready");
         let mut cmd = Command::new(&spec.bin);
-        cmd.env("READY", &ready).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.env("READY", &ready)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let server = Server { child: Some(cmd.spawn().unwrap()), addr: String::new(), version: String::new(), stderr: Arc::default() };
+        let server = Server {
+            child: Some(cmd.spawn().unwrap()),
+            addr: String::new(),
+            version: String::new(),
+            stderr: Arc::default(),
+        };
         let deadline = Instant::now() + Duration::from_secs(5);
         while !ready.exists() {
-            assert!(Instant::now() < deadline, "{} never got ready", spec.bin.display());
+            assert!(
+                Instant::now() < deadline,
+                "{} never got ready",
+                spec.bin.display()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         server
@@ -375,16 +441,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let limit = Duration::from_secs(2);
         for (name, body, says, left) in [
-            ("holder", "sleep 6012 & exit 0", "exited at startup", "sleep 6012"),
-            ("silent", "exec sleep 6011", "did not announce its address", "sleep 6011"),
+            (
+                "holder",
+                "sleep 6012 & exit 0",
+                "exited at startup",
+                "sleep 6012",
+            ),
+            (
+                "silent",
+                "exec sleep 6011",
+                "did not announce its address",
+                "sleep 6011",
+            ),
             ("dead", "exit 3", "exited at startup", ""),
         ] {
             let spec = fake(dir.path(), name, body);
             let t = Instant::now();
-            let err = Server::start_within(&spec, dir.path(), false, limit).err().expect("a fake server started");
+            let err = Server::start_within(&spec, dir.path(), false, limit)
+                .err()
+                .expect("a fake server started");
             assert!(err.to_string().contains(says), "{name}: {err}");
-            assert!(t.elapsed() < limit + GROUP_DRAIN, "{name}: {:?}", t.elapsed());
-            let left = if left.is_empty() { spec.bin.display().to_string() } else { left.to_owned() };
+            assert!(
+                t.elapsed() < limit + GROUP_DRAIN,
+                "{name}: {:?}",
+                t.elapsed()
+            );
+            let left = if left.is_empty() {
+                spec.bin.display().to_string()
+            } else {
+                left.to_owned()
+            };
             assert!(!pgrep(&left), "{name}: a process of it is alive");
         }
     }
@@ -395,20 +481,38 @@ mod tests {
     fn a_stop_ends_within_its_deadline_and_takes_the_group() {
         let dir = tempfile::tempdir().unwrap();
         let limit = Duration::from_secs(1);
-        let deaf = running(&fake(dir.path(), "deaf", "trap '' TERM\ntouch \"$READY\"\nexec sleep 6013"));
+        let deaf = running(&fake(
+            dir.path(),
+            "deaf",
+            "trap '' TERM\ntouch \"$READY\"\nexec sleep 6013",
+        ));
         let pid = deaf.child.as_ref().unwrap().id();
         let t = Instant::now();
         let err = deaf.stop_within(limit).unwrap_err();
-        assert!(err.to_string().contains("did not shut down in time"), "{err}");
+        assert!(
+            err.to_string().contains("did not shut down in time"),
+            "{err}"
+        );
         assert!(t.elapsed() < limit + GROUP_DRAIN, "{:?}", t.elapsed());
-        assert!(!group_alive(pid), "the deaf server's group outlived its stop");
+        assert!(
+            !group_alive(pid),
+            "the deaf server's group outlived its stop"
+        );
 
-        let parent = running(&fake(dir.path(), "parent", "trap 'exit 0' TERM\nsleep 6014 &\ntouch \"$READY\"\nwait"));
+        let parent = running(&fake(
+            dir.path(),
+            "parent",
+            "trap 'exit 0' TERM\nsleep 6014 &\ntouch \"$READY\"\nwait",
+        ));
         let pid = parent.child.as_ref().unwrap().id();
         parent.stop_within(limit).unwrap();
         assert!(!group_alive(pid), "a descendant outlived a clean stop");
 
-        let dropped = running(&fake(dir.path(), "dropped", "sleep 6015 &\ntouch \"$READY\"\nexec sleep 6016"));
+        let dropped = running(&fake(
+            dir.path(),
+            "dropped",
+            "sleep 6015 &\ntouch \"$READY\"\nexec sleep 6016",
+        ));
         let pid = dropped.child.as_ref().unwrap().id();
         drop(dropped);
         assert!(!group_alive(pid), "a dropped server's group is alive");
@@ -416,14 +520,21 @@ mod tests {
 
     /// Whether a process whose command line contains `pattern` is alive.
     fn pgrep(pattern: &str) -> bool {
-        Command::new("pgrep").args(["-f", pattern]).output().is_ok_and(|o| o.status.success())
+        Command::new("pgrep")
+            .args(["-f", pattern])
+            .output()
+            .is_ok_and(|o| o.status.success())
     }
 
     #[test]
     fn a_missing_binary_is_a_start_error() {
         let dir = tempfile::tempdir().unwrap();
-        let spec = ServerSpec { bin: dir.path().join("no-such-skeg") };
-        let err = Server::start(&spec, dir.path(), false).err().expect("no binary");
+        let spec = ServerSpec {
+            bin: dir.path().join("no-such-skeg"),
+        };
+        let err = Server::start(&spec, dir.path(), false)
+            .err()
+            .expect("no binary");
         assert!(err.to_string().contains("cannot start the server"), "{err}");
     }
 }

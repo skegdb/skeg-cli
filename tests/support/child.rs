@@ -59,7 +59,9 @@ pub fn group_gone_within(pid: u32, limit: Duration) -> bool {
 /// beside whatever is still alive.
 pub fn gone_or_abort(pid: u32, gone: bool) {
     if !gone {
-        eprintln!("process group {pid} still alive {DRAIN:?} after SIGKILL: stopping the test process");
+        eprintln!(
+            "process group {pid} still alive {DRAIN:?} after SIGKILL: stopping the test process"
+        );
         std::process::abort();
     }
 }
@@ -93,7 +95,11 @@ impl Drop for Guard {
     }
 }
 
-fn drain(r: impl Read + Send + 'static, which: usize, tx: std::sync::mpsc::Sender<(usize, String)>) {
+fn drain(
+    r: impl Read + Send + 'static,
+    which: usize,
+    tx: std::sync::mpsc::Sender<(usize, String)>,
+) {
     std::thread::spawn(move || {
         let mut out = String::new();
         let _ = std::io::BufReader::new(r).read_to_string(&mut out);
@@ -107,7 +113,10 @@ fn drain(r: impl Read + Send + 'static, which: usize, tx: std::sync::mpsc::Sende
 /// group confirmed gone within [`DRAIN`], or the test process aborts. Past the limit
 /// this panics with `group <id>:` first.
 pub fn run_within(mut command: Command, limit: Duration) -> (i32, String, String, u32) {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let deadline = Instant::now() + limit;
     let mut guard = Guard::spawn(command);
     let child = guard.0.as_mut().expect("a live guard");
@@ -116,10 +125,19 @@ pub fn run_within(mut command: Command, limit: Duration) -> (i32, String, String
     drain(child.stdout.take().expect("piped stdout"), 0, tx.clone());
     drain(child.stderr.take().expect("piped stderr"), 1, tx);
     let status = loop {
-        if let Some(status) = guard.0.as_mut().expect("a live guard").try_wait().expect("try_wait") {
+        if let Some(status) = guard
+            .0
+            .as_mut()
+            .expect("a live guard")
+            .try_wait()
+            .expect("try_wait")
+        {
             break status;
         }
-        assert!(Instant::now() < deadline, "group {pid}: the child still running after {limit:?}");
+        assert!(
+            Instant::now() < deadline,
+            "group {pid}: the child still running after {limit:?}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     };
     let mut outputs = [String::new(), String::new()];

@@ -76,7 +76,11 @@ fn take_flags(args: &[String]) -> Result<(VectorFlags, Vec<String>), String> {
             "--l" => &mut f.l,
             "--filter" => &mut f.filter,
             "--with-payload" | "--explain" => {
-                let flag = if a == "--explain" { &mut f.explain } else { &mut f.with_payload };
+                let flag = if a == "--explain" {
+                    &mut f.explain
+                } else {
+                    &mut f.with_payload
+                };
                 if std::mem::replace(flag, true) {
                     return Err(format!("'{a}' is given twice"));
                 }
@@ -90,32 +94,49 @@ fn take_flags(args: &[String]) -> Result<(VectorFlags, Vec<String>), String> {
         if slot.is_some() {
             return Err(format!("'{a}' is given twice"));
         }
-        *slot = Some(it.next().ok_or_else(|| format!("missing value for '{a}'"))?.clone());
+        *slot = Some(
+            it.next()
+                .ok_or_else(|| format!("missing value for '{a}'"))?
+                .clone(),
+        );
     }
     Ok((f, rest))
 }
 
 fn usage(m: impl Into<String>) -> CliError {
-    CliError { code: ErrorCode::Usage, message: m.into(), write_outcome: None }
+    CliError {
+        code: ErrorCode::Usage,
+        message: m.into(),
+        write_outcome: None,
+    }
 }
 
 fn unreadable(what: &str, why: impl std::fmt::Display) -> CliError {
-    CliError { code: ErrorCode::Operational, message: format!("{what}: the server's answer cannot be read: {why}"), write_outcome: None }
+    CliError {
+        code: ErrorCode::Operational,
+        message: format!("{what}: the server's answer cannot be read: {why}"),
+        write_outcome: None,
+    }
 }
 
 /// A u64 as decimal digits only: no sign, no space, no exponent.
 fn parse_id(s: &str) -> Result<u64, CliError> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(usage(format!("id {s:?} is not a whole number 0-{}", u64::MAX)));
+        return Err(usage(format!(
+            "id {s:?} is not a whole number 0-{}",
+            u64::MAX
+        )));
     }
-    s.parse().map_err(|_| usage(format!("id {s:?} is over {}", u64::MAX)))
+    s.parse()
+        .map_err(|_| usage(format!("id {s:?} is over {}", u64::MAX)))
 }
 
 fn parse_count(what: &str, s: &str) -> Result<u64, CliError> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(usage(format!("--{what} {s:?} is not a whole number")));
     }
-    s.parse().map_err(|_| usage(format!("--{what} {s:?} is too large")))
+    s.parse()
+        .map_err(|_| usage(format!("--{what} {s:?} is too large")))
 }
 
 /// The vector given by `--vector`: a JSON array, or `@FILE` holding one row.
@@ -125,24 +146,37 @@ fn read_vector(v: &str) -> Result<Vec<f32>, CliError> {
         if p.extension().and_then(|e| e.to_str()) == Some("f32") {
             let b = std::fs::read(p).map_err(|e| usage(format!("--vector {v}: {e}")))?;
             if b.is_empty() || b.len() % 4 != 0 {
-                return Err(usage(format!("--vector {v}: {} bytes are not whole little-endian floats", b.len())));
+                return Err(usage(format!(
+                    "--vector {v}: {} bytes are not whole little-endian floats",
+                    b.len()
+                )));
             }
-            b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
+            b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect()
         } else {
-            let (data, n, _) = crate::read_vectors(p).map_err(|e| usage(format!("--vector {v}: {e}")))?;
+            let (data, n, _) =
+                crate::read_vectors(p).map_err(|e| usage(format!("--vector {v}: {e}")))?;
             if n != 1 {
                 return Err(usage(format!("--vector {v}: {n} rows, not one")));
             }
             data
         }
     } else {
-        let parsed: Value = serde_json::from_str(v).map_err(|e| usage(format!("--vector: not a JSON array of numbers ({e})")))?;
-        let arr = parsed.as_array().ok_or_else(|| usage("--vector: not a JSON array of numbers"))?;
+        let parsed: Value = serde_json::from_str(v)
+            .map_err(|e| usage(format!("--vector: not a JSON array of numbers ({e})")))?;
+        let arr = parsed
+            .as_array()
+            .ok_or_else(|| usage("--vector: not a JSON array of numbers"))?;
         arr.iter()
             .enumerate()
             .map(|(i, x)| {
                 #[allow(clippy::cast_possible_truncation)] // checked finite after the narrowing
-                x.as_f64().map(|f| f as f32).ok_or_else(|| usage(format!("--vector: item {i} is not a number")))
+                x.as_f64()
+                    .map(|f| f as f32)
+                    .ok_or_else(|| usage(format!("--vector: item {i} is not a number")))
             })
             .collect::<Result<_, _>>()?
     };
@@ -150,7 +184,9 @@ fn read_vector(v: &str) -> Result<Vec<f32>, CliError> {
         return Err(usage("--vector: no values"));
     }
     if let Some(i) = values.iter().position(|x: &f32| !x.is_finite()) {
-        return Err(usage(format!("--vector: value {i} is not a finite 32-bit float")));
+        return Err(usage(format!(
+            "--vector: value {i} is not a finite 32-bit float"
+        )));
     }
     Ok(values)
 }
@@ -163,11 +199,16 @@ fn payload(f: &VectorFlags) -> Result<Option<Vec<u8>>, CliError> {
     let p = match (&f.payload, &f.payload_file) {
         (None, None) => return Ok(None),
         (Some(t), None) => t.clone().into_bytes(),
-        (None, Some(path)) => std::fs::read(path).map_err(|e| usage(format!("--payload-file {path}: {e}")))?,
+        (None, Some(path)) => {
+            std::fs::read(path).map_err(|e| usage(format!("--payload-file {path}: {e}")))?
+        }
         _ => return Err(usage("one payload source: --payload or --payload-file")),
     };
     if p.len() as u64 > MAX_PAYLOAD {
-        return Err(usage(format!("the payload is {} bytes, over the {MAX_PAYLOAD} the server keeps", p.len())));
+        return Err(usage(format!(
+            "the payload is {} bytes, over the {MAX_PAYLOAD} the server keeps",
+            p.len()
+        )));
     }
     Ok(Some(p))
 }
@@ -187,7 +228,11 @@ pub fn run(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
     match verb {
         None | Some("-h" | "--help") => return crate::dispatch::write_usage(VECTOR_USAGE),
         Some("get" | "put" | "delete" | "search") => {}
-        Some(other) => return fail(usage(format!("unknown vector command '{other}'\n\n{VECTOR_USAGE}"))),
+        Some(other) => {
+            return fail(usage(format!(
+                "unknown vector command '{other}'\n\n{VECTOR_USAGE}"
+            )));
+        }
     }
     let c = match crate::args::parse_client(&rest, VECTOR_USAGE) {
         Ok(Some(c)) => c,
@@ -200,7 +245,13 @@ pub fn run(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
     }
 }
 
-fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs, env: &dyn Fn(&str) -> Option<OsString>) -> Result<String, CliError> {
+fn exec(
+    verb: &str,
+    command: &str,
+    f: &VectorFlags,
+    c: &crate::args::ClientArgs,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<String, CliError> {
     let only = |allowed: &[&str]| -> Result<(), CliError> {
         let given = [
             ("--vector", f.vector.is_some()),
@@ -217,15 +268,41 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
             None => Ok(()),
         }
     };
-    let envelope = |target: Option<&str>, data: Value| format!("{}\n", crate::output::envelope(command, target, "ok", data, &[]));
+    let envelope = |target: Option<&str>, data: Value| {
+        format!(
+            "{}\n",
+            crate::output::envelope(command, target, "ok", data, &[])
+        )
+    };
     let cell = crate::output::cell;
     if verb == "search" {
-        only(&["--vector", "--k", "--l", "--filter", "--with-payload", "--explain"])?;
-        let [index] = c.operands.as_slice() else { return Err(usage("'vector search' takes one index name")) };
+        only(&[
+            "--vector",
+            "--k",
+            "--l",
+            "--filter",
+            "--with-payload",
+            "--explain",
+        ])?;
+        let [index] = c.operands.as_slice() else {
+            return Err(usage("'vector search' takes one index name"));
+        };
         let q = Query {
-            vector: read_vector(f.vector.as_deref().ok_or_else(|| usage("'vector search' needs --vector"))?)?,
-            k: f.k.as_deref().map(|k| parse_count("k", k)).transpose()?.unwrap_or(10),
-            l: f.l.as_deref().map(|l| parse_count("l", l)).transpose()?.unwrap_or(0),
+            vector: read_vector(
+                f.vector
+                    .as_deref()
+                    .ok_or_else(|| usage("'vector search' needs --vector"))?,
+            )?,
+            k: f.k
+                .as_deref()
+                .map(|k| parse_count("k", k))
+                .transpose()?
+                .unwrap_or(10),
+            l: f.l
+                .as_deref()
+                .map(|l| parse_count("l", l))
+                .transpose()?
+                .unwrap_or(0),
             with_payload: f.with_payload,
             filter: f.filter.clone(),
             explain: f.explain,
@@ -239,7 +316,10 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
                 .map(|h| {
                     let mut o = json!({"id": crate::output::id(h.id), "score": h.score});
                     if q.with_payload {
-                        o["payload"] = h.payload.as_deref().map_or(Value::Null, crate::output::bytes);
+                        o["payload"] = h
+                            .payload
+                            .as_deref()
+                            .map_or(Value::Null, crate::output::bytes);
                     }
                     o
                 })
@@ -250,11 +330,20 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
             }
             envelope(e.addr.value.as_deref(), data)
         } else {
-            let mut t = String::from(if q.with_payload { "ID\tSCORE\tPAYLOAD\n" } else { "ID\tSCORE\n" });
+            let mut t = String::from(if q.with_payload {
+                "ID\tSCORE\tPAYLOAD\n"
+            } else {
+                "ID\tSCORE\n"
+            });
             for h in &found.hits {
                 t += &format!("{}\t{}", h.id, h.score);
                 if q.with_payload {
-                    t += &format!("\t{}", h.payload.as_deref().map_or_else(|| "(none)".to_owned(), crate::kv::text_value));
+                    t += &format!(
+                        "\t{}",
+                        h.payload
+                            .as_deref()
+                            .map_or_else(|| "(none)".to_owned(), crate::kv::text_value)
+                    );
                 }
                 t.push('\n');
             }
@@ -264,7 +353,9 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
             t
         });
     }
-    let [index, id] = c.operands.as_slice() else { return Err(usage(format!("'{command}' takes an index name and an id"))) };
+    let [index, id] = c.operands.as_slice() else {
+        return Err(usage(format!("'{command}' takes an index name and an id")));
+    };
     let id = parse_id(id)?;
     match verb {
         "get" => {
@@ -272,21 +363,43 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
             let (e, mut s) = crate::dispatch::client_session(c, env)?;
             let v = get(&mut s, index, id)?;
             Ok(if c.json {
-                envelope(e.addr.value.as_deref(), json!({"index": index, "id": crate::output::id(id), "found": v.is_some(), "dim": v.as_ref().map(Vec::len), "vector": v}))
+                envelope(
+                    e.addr.value.as_deref(),
+                    json!({"index": index, "id": crate::output::id(id), "found": v.is_some(), "dim": v.as_ref().map(Vec::len), "vector": v}),
+                )
             } else {
-                v.map_or_else(|| "(absent)\n".to_owned(), |v| format!("{}\n", serde_json::to_string(&v).unwrap_or_default()))
+                v.map_or_else(
+                    || "(absent)\n".to_owned(),
+                    |v| format!("{}\n", serde_json::to_string(&v).unwrap_or_default()),
+                )
             })
         }
         "put" => {
             only(&["--vector", "--payload", "--payload-file"])?;
-            let v = read_vector(f.vector.as_deref().ok_or_else(|| usage("'vector put' needs --vector"))?)?;
+            let v = read_vector(
+                f.vector
+                    .as_deref()
+                    .ok_or_else(|| usage("'vector put' needs --vector"))?,
+            )?;
             let p = payload(f)?;
             let (e, mut s) = crate::dispatch::client_session(c, env)?;
             put(&mut s, index, id, &v, p.as_deref())?;
             Ok(if c.json {
-                envelope(e.addr.value.as_deref(), json!({"index": index, "id": crate::output::id(id), "dim": v.len(), "payload": if p.is_some() { "set" } else { "kept" }}))
+                envelope(
+                    e.addr.value.as_deref(),
+                    json!({"index": index, "id": crate::output::id(id), "dim": v.len(), "payload": if p.is_some() { "set" } else { "kept" }}),
+                )
             } else {
-                format!("put {} {id} ({} values{})\n", cell(index), v.len(), if p.is_some() { ", payload set" } else { ", payload kept" })
+                format!(
+                    "put {} {id} ({} values{})\n",
+                    cell(index),
+                    v.len(),
+                    if p.is_some() {
+                        ", payload set"
+                    } else {
+                        ", payload kept"
+                    }
+                )
             })
         }
         "delete" => {
@@ -294,7 +407,10 @@ fn exec(verb: &str, command: &str, f: &VectorFlags, c: &crate::args::ClientArgs,
             let (e, mut s) = crate::dispatch::client_session(c, env)?;
             let was = delete(&mut s, index, id)?;
             Ok(if c.json {
-                envelope(e.addr.value.as_deref(), json!({"index": index, "id": crate::output::id(id), "was_present": was}))
+                envelope(
+                    e.addr.value.as_deref(),
+                    json!({"index": index, "id": crate::output::id(id), "was_present": was}),
+                )
             } else if was {
                 format!("deleted {} {id}\n", cell(index))
             } else {
@@ -314,8 +430,17 @@ pub fn get(s: &mut Session, index: &str, id: u64) -> Result<Option<Vec<f32>>, Cl
     let id = id.to_string();
     match s.read(&[b"SKEG.VGET".as_slice(), index.as_bytes(), id.as_bytes()])? {
         Frame::Null => Ok(None),
-        Frame::Bulk(b) if !b.is_empty() && b.len() % 4 == 0 => Ok(Some(b.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect())),
-        Frame::Bulk(b) => Err(unreadable("SKEG.VGET", format!("{} bytes are not whole floats", b.len()))),
+        Frame::Bulk(b) if !b.is_empty() && b.len() % 4 == 0 => Ok(Some(
+            b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect(),
+        )),
+        Frame::Bulk(b) => Err(unreadable(
+            "SKEG.VGET",
+            format!("{} bytes are not whole floats", b.len()),
+        )),
         Frame::Error(m) => Err(crate::index::refusal_or_error("SKEG.VGET", &m)),
         other => Err(unreadable("SKEG.VGET", format!("a {other:?} frame"))),
     }
@@ -326,7 +451,13 @@ pub fn get(s: &mut Session, index: &str, id: u64) -> Result<Option<Vec<f32>>, Cl
 /// # Errors
 ///
 /// Refused (dimension, quota, absent index), unknown outcome, the session failing.
-pub fn put(s: &mut Session, index: &str, id: u64, vector: &[f32], payload: Option<&[u8]>) -> Result<(), CliError> {
+pub fn put(
+    s: &mut Session,
+    index: &str,
+    id: u64,
+    vector: &[f32],
+    payload: Option<&[u8]>,
+) -> Result<(), CliError> {
     let (id, v) = (id.to_string(), le_bytes(vector));
     let mut args: Vec<&[u8]> = vec![b"SKEG.VSET", index.as_bytes(), id.as_bytes(), &v];
     if let Some(p) = payload {
@@ -351,7 +482,10 @@ fn ack_vdel(f: &Frame) -> Ack {
 /// Refused, unknown outcome, the session failing.
 pub fn delete(s: &mut Session, index: &str, id: u64) -> Result<bool, CliError> {
     let id = id.to_string();
-    match s.mutate(&[b"SKEG.VDEL".as_slice(), index.as_bytes(), id.as_bytes()], &ack_vdel)? {
+    match s.mutate(
+        &[b"SKEG.VDEL".as_slice(), index.as_bytes(), id.as_bytes()],
+        &ack_vdel,
+    )? {
         (Frame::Integer(n), _) => Ok(n == 1),
         _ => unreachable!("ack_vdel confirms only 0 or 1"),
     }
@@ -386,7 +520,13 @@ pub struct Found {
 /// cut short), the session failing.
 pub fn search(s: &mut Session, index: &str, q: &Query) -> Result<Found, CliError> {
     let (k, l, v) = (q.k.to_string(), q.l.to_string(), le_bytes(&q.vector));
-    let mut args: Vec<&[u8]> = vec![b"SKEG.VSEARCH", index.as_bytes(), k.as_bytes(), l.as_bytes(), &v];
+    let mut args: Vec<&[u8]> = vec![
+        b"SKEG.VSEARCH",
+        index.as_bytes(),
+        k.as_bytes(),
+        l.as_bytes(),
+        &v,
+    ];
     if q.with_payload {
         args.push(b"WITHPAYLOAD");
     }
@@ -418,19 +558,31 @@ pub fn search(s: &mut Session, index: &str, q: &Query) -> Result<Found, CliError
     };
     let stride = if q.with_payload { 3 } else { 2 };
     if flat.len() % stride != 0 {
-        return Err(unreadable(what, format!("{} items are not whole hits of {stride}", flat.len())));
+        return Err(unreadable(
+            what,
+            format!("{} items are not whole hits of {stride}", flat.len()),
+        ));
     }
     let hits = flat
         .chunks(stride)
         .map(|h| {
             let id = match &h[0] {
-                Frame::Bulk(b) if !b.is_empty() && b.iter().all(u8::is_ascii_digit) => std::str::from_utf8(b).ok().and_then(|t| t.parse::<u64>().ok()),
+                Frame::Bulk(b) if !b.is_empty() && b.iter().all(u8::is_ascii_digit) => {
+                    std::str::from_utf8(b)
+                        .ok()
+                        .and_then(|t| t.parse::<u64>().ok())
+                }
                 _ => None,
             }
             .ok_or_else(|| unreadable(what, format!("an id {:?} that is not a u64", h[0])))?;
             let score = match &h[1] {
                 Frame::Double(d) => *d,
-                other => return Err(unreadable(what, format!("a score {other:?} that is not a double"))),
+                other => {
+                    return Err(unreadable(
+                        what,
+                        format!("a score {other:?} that is not a double"),
+                    ));
+                }
             };
             let payload = match h.get(2) {
                 None | Some(Frame::Null) => None,

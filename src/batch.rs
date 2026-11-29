@@ -119,7 +119,9 @@ impl Lines {
         let inner: Box<dyn BufRead> = if from == "-" {
             Box::new(BufReader::new(std::io::stdin()))
         } else {
-            Box::new(BufReader::new(std::fs::File::open(from).map_err(|e| usage(format!("--from {from}: {e}")))?))
+            Box::new(BufReader::new(
+                std::fs::File::open(from).map_err(|e| usage(format!("--from {from}: {e}")))?,
+            ))
         };
         Ok(Self { inner, next: 1 })
     }
@@ -128,7 +130,12 @@ impl Lines {
     fn next_line(&mut self) -> Option<(u64, Result<String, String>)> {
         loop {
             let mut buf = Vec::new();
-            match self.inner.by_ref().take(256 * 1024 * 1024).read_until(b'\n', &mut buf) {
+            match self
+                .inner
+                .by_ref()
+                .take(256 * 1024 * 1024)
+                .read_until(b'\n', &mut buf)
+            {
                 Ok(0) => return None,
                 Ok(_) => {
                     let n = self.next;
@@ -157,7 +164,11 @@ impl Lines {
 }
 
 fn usage(m: impl Into<String>) -> CliError {
-    CliError { code: ErrorCode::Usage, message: m.into(), write_outcome: None }
+    CliError {
+        code: ErrorCode::Usage,
+        message: m.into(),
+        write_outcome: None,
+    }
 }
 
 /// Standard base64, padding required.
@@ -227,7 +238,10 @@ fn refused_before_write(e: &str) -> bool {
 fn kv_line(text: &str, yes: bool) -> Result<(Vec<Vec<u8>>, &'static str), String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
     let o = v.as_object().ok_or("not a JSON object")?;
-    let key = o.get("key").and_then(Value::as_str).ok_or("no \"key\" as a string")?;
+    let key = o
+        .get("key")
+        .and_then(Value::as_str)
+        .ok_or("no \"key\" as a string")?;
     let value = || -> Result<Vec<u8>, String> {
         match (o.get("value"), o.get("value_base64")) {
             (Some(Value::String(t)), None) => Ok(t.clone().into_bytes()),
@@ -244,8 +258,13 @@ fn kv_line(text: &str, yes: bool) -> Result<(Vec<Vec<u8>>, &'static str), String
         "incr" => match o.get("by") {
             None => (vec![b"INCR".to_vec(), k], "value"),
             Some(Value::String(b)) => {
-                let by: i64 = b.parse().map_err(|_| format!("\"by\" {b:?} is not a signed 64-bit number"))?;
-                (vec![b"INCRBY".to_vec(), k, by.to_string().into_bytes()], "value")
+                let by: i64 = b
+                    .parse()
+                    .map_err(|_| format!("\"by\" {b:?} is not a signed 64-bit number"))?;
+                (
+                    vec![b"INCRBY".to_vec(), k, by.to_string().into_bytes()],
+                    "value",
+                )
             }
             Some(_) => return Err("\"by\" as a decimal string".to_owned()),
         },
@@ -258,7 +277,9 @@ fn kv_line(text: &str, yes: bool) -> Result<(Vec<Vec<u8>>, &'static str), String
 fn kv_ack(what: &'static str) -> impl Fn(&Frame) -> Ack {
     move |f| match (what, f) {
         ("ok", Frame::Simple(s)) if s == "OK" => Ack::Confirmed,
-        ("deleted", Frame::Integer(0 | 1)) | ("length" | "value", Frame::Integer(_)) => Ack::Confirmed,
+        ("deleted", Frame::Integer(0 | 1)) | ("length" | "value", Frame::Integer(_)) => {
+            Ack::Confirmed
+        }
         (_, Frame::Error(e)) => write_error(e),
         _ => Ack::Unrelated,
     }
@@ -337,17 +358,26 @@ fn put_line(line: u64, text: &str) -> Result<Put, String> {
         other => return Err(format!("op {other:?}: a vector batch takes \"put\" lines")),
     }
     let id = match o.get("id") {
-        Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u64>().map_err(|_| format!("id {s:?} is over {}", u64::MAX))?,
+        Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s
+            .parse::<u64>()
+            .map_err(|_| format!("id {s:?} is over {}", u64::MAX))?,
         _ => return Err("\"id\" as a decimal string 0-18446744073709551615".to_owned()),
     };
-    let values = o.get("vector").and_then(Value::as_array).ok_or("no \"vector\" array")?;
+    let values = o
+        .get("vector")
+        .and_then(Value::as_array)
+        .ok_or("no \"vector\" array")?;
     if values.is_empty() {
         return Err("an empty vector".to_owned());
     }
     let mut vector = Vec::with_capacity(values.len() * 4);
     for (i, x) in values.iter().enumerate() {
         #[allow(clippy::cast_possible_truncation)] // checked finite after the narrowing
-        let f = x.as_f64().map(|f| f as f32).filter(|f| f.is_finite()).ok_or_else(|| format!("vector value {i} is not a finite 32-bit float"))?;
+        let f = x
+            .as_f64()
+            .map(|f| f as f32)
+            .filter(|f| f.is_finite())
+            .ok_or_else(|| format!("vector value {i} is not a finite 32-bit float"))?;
         vector.extend_from_slice(&f.to_le_bytes());
     }
     let payload = match (o.get("payload"), o.get("payload_base64")) {
@@ -357,12 +387,25 @@ fn put_line(line: u64, text: &str) -> Result<Put, String> {
         _ => return Err("one of \"payload\" (text) or \"payload_base64\"".to_owned()),
     };
     if payload.as_ref().is_some_and(Vec::is_empty) {
-        return Err("an empty payload: VMSET stores it as none; use 'vector put --payload \"\"'".to_owned());
+        return Err(
+            "an empty payload: VMSET stores it as none; use 'vector put --payload \"\"'".to_owned(),
+        );
     }
-    if payload.as_ref().is_some_and(|p| p.len() as u64 > crate::vector::MAX_PAYLOAD) {
-        return Err(format!("a payload over {} bytes", crate::vector::MAX_PAYLOAD));
+    if payload
+        .as_ref()
+        .is_some_and(|p| p.len() as u64 > crate::vector::MAX_PAYLOAD)
+    {
+        return Err(format!(
+            "a payload over {} bytes",
+            crate::vector::MAX_PAYLOAD
+        ));
     }
-    Ok(Put { line, id, vector, payload })
+    Ok(Put {
+        line,
+        id,
+        vector,
+        payload,
+    })
 }
 
 /// Whether `next` still fits in a group of `items` holding `bytes`.
@@ -374,7 +417,14 @@ fn fits(items: usize, bytes: usize, next: &Put, max_items: usize, max_bytes: usi
 /// command's answer, its items read after.
 fn ack_vmset_shape(n: usize) -> impl Fn(&Frame) -> Ack {
     move |f| match f {
-        Frame::Array(items) if items.len() == n && items.iter().all(|i| matches!(i, Frame::Error(_)) || matches!(i, Frame::Simple(s) if s == "OK")) => Ack::Confirmed,
+        Frame::Array(items)
+            if items.len() == n
+                && items.iter().all(|i| {
+                    matches!(i, Frame::Error(_)) || matches!(i, Frame::Simple(s) if s == "OK")
+                }) =>
+        {
+            Ack::Confirmed
+        }
         Frame::Error(e) => write_error(e),
         _ => Ack::Unrelated,
     }
@@ -384,14 +434,22 @@ fn ack_vmset_shape(n: usize) -> impl Fn(&Frame) -> Ack {
 fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report, step: Duration) -> bool {
     if let Err(e) = s.set_deadline(step) {
         for p in group {
-            r.record(p.line, Status::NotSent, json!({"id": crate::output::id(p.id), "error": e.message}));
+            r.record(
+                p.line,
+                Status::NotSent,
+                json!({"id": crate::output::id(p.id), "error": e.message}),
+            );
         }
         return false;
     }
     let ids: Vec<String> = group.iter().map(|p| p.id.to_string()).collect();
     let mut args: Vec<&[u8]> = vec![b"SKEG.VMSET", index.as_bytes()];
     for (p, id) in group.iter().zip(&ids) {
-        args.extend([id.as_bytes(), p.vector.as_slice(), p.payload.as_deref().unwrap_or_default()]);
+        args.extend([
+            id.as_bytes(),
+            p.vector.as_slice(),
+            p.payload.as_deref().unwrap_or_default(),
+        ]);
     }
     let id = |p: &Put| crate::output::id(p.id);
     match s.mutate(&args, &ack_vmset_shape(group.len())) {
@@ -400,8 +458,14 @@ fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report, step:
             for (p, item) in group.iter().zip(items) {
                 match item {
                     Frame::Error(e) => match write_error(&e) {
-                        Ack::Rejected(_) => r.record(p.line, Status::Refused, json!({"id": id(p), "error": e})),
-                        Ack::NotDurable(_) => r.record(p.line, Status::Applied, json!({"id": id(p), "not_durable": e})),
+                        Ack::Rejected(_) => {
+                            r.record(p.line, Status::Refused, json!({"id": id(p), "error": e}))
+                        }
+                        Ack::NotDurable(_) => r.record(
+                            p.line,
+                            Status::Applied,
+                            json!({"id": id(p), "not_durable": e}),
+                        ),
                         _ => {
                             go_on = false;
                             r.record(p.line, Status::Unknown, json!({"id": id(p), "error": e}));
@@ -428,7 +492,14 @@ fn send_group(s: &mut Session, index: &str, group: &[Put], r: &mut Report, step:
     }
 }
 
-fn vector_batch(s: &mut Session, index: &str, lines: &mut Lines, max_items: usize, max_bytes: usize, step: Duration) -> Report {
+fn vector_batch(
+    s: &mut Session,
+    index: &str,
+    lines: &mut Lines,
+    max_items: usize,
+    max_bytes: usize,
+    step: Duration,
+) -> Report {
     let mut r = Report::default();
     let mut group: Vec<Put> = Vec::new();
     let mut bytes = 0;
@@ -442,7 +513,11 @@ fn vector_batch(s: &mut Session, index: &str, lines: &mut Lines, max_items: usiz
                     // The group being built is not sent: it ends at a line that does not parse.
                     r.parse_error = Some((n, m));
                     for p in &group {
-                        r.record(p.line, Status::NotSent, json!({"id": crate::output::id(p.id)}));
+                        r.record(
+                            p.line,
+                            Status::NotSent,
+                            json!({"id": crate::output::id(p.id)}),
+                        );
                     }
                     r.record(n, Status::NotSent, json!({}));
                     lines.drain(&mut r);
@@ -459,7 +534,11 @@ fn vector_batch(s: &mut Session, index: &str, lines: &mut Lines, max_items: usiz
             bytes = 0;
             if !send_group(s, index, &sent, &mut r, step) {
                 if let Some(p) = &parsed {
-                    r.record(p.line, Status::NotSent, json!({"id": crate::output::id(p.id)}));
+                    r.record(
+                        p.line,
+                        Status::NotSent,
+                        json!({"id": crate::output::id(p.id)}),
+                    );
                 }
                 lines.drain(&mut r);
                 return r;
@@ -494,21 +573,52 @@ fn take(args: &[String]) -> Result<(Option<String>, bool, Vec<String>), String> 
 
 /// `kv batch --from FILE|- [--yes]`, from the arguments after `batch`.
 pub fn run_kv(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
-    run(args, "kv batch", env, |s, _, lines, yes, step| kv_batch(s, lines, yes, step), false)
+    run(
+        args,
+        "kv batch",
+        env,
+        |s, _, lines, yes, step| kv_batch(s, lines, yes, step),
+        false,
+    )
 }
 
 /// `vector batch INDEX --from FILE|-`, from the arguments after `batch`.
 pub fn run_vector(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> CliExit {
-    run(args, "vector batch", env, |s, index, lines, _, step| vector_batch(s, index.unwrap_or_default(), lines, MAX_ITEMS, MAX_GROUP_BYTES, step), true)
+    run(
+        args,
+        "vector batch",
+        env,
+        |s, index, lines, _, step| {
+            vector_batch(
+                s,
+                index.unwrap_or_default(),
+                lines,
+                MAX_ITEMS,
+                MAX_GROUP_BYTES,
+                step,
+            )
+        },
+        true,
+    )
 }
 
-fn run(args: &[String], command: &str, env: &dyn Fn(&str) -> Option<OsString>, body: impl Fn(&mut Session, Option<&str>, &mut Lines, bool, Duration) -> Report, needs_index: bool) -> CliExit {
+fn run(
+    args: &[String],
+    command: &str,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    body: impl Fn(&mut Session, Option<&str>, &mut Lines, bool, Duration) -> Report,
+    needs_index: bool,
+) -> CliExit {
     let fail = |e: CliError| crate::dispatch::new_failure(args, command, &e);
     let (from, yes, rest) = match take(args) {
         Ok(t) => t,
         Err(m) => return fail(usage(m)),
     };
-    let usage_text = if needs_index { crate::vector::VECTOR_USAGE } else { crate::kv::KV_USAGE };
+    let usage_text = if needs_index {
+        crate::vector::VECTOR_USAGE
+    } else {
+        crate::kv::KV_USAGE
+    };
     let c = match crate::args::parse_client(&rest, usage_text) {
         Ok(Some(c)) => c,
         Ok(None) => return crate::dispatch::write_usage(usage_text),
@@ -523,12 +633,16 @@ fn run(args: &[String], command: &str, env: &dyn Fn(&str) -> Option<OsString>, b
     if needs_index && yes {
         return fail(usage("'vector batch' takes no --yes: it deletes nothing"));
     }
-    let Some(from) = from else { return fail(usage(format!("'{command}' needs --from FILE or --from -"))) };
+    let Some(from) = from else {
+        return fail(usage(format!("'{command}' needs --from FILE or --from -")));
+    };
     let mut lines = match Lines::open(&from) {
         Ok(l) => l,
         Err(e) => return fail(e),
     };
-    let (step, mut s) = match crate::dispatch::client_session(&c, env).and_then(|(e, s)| Ok((crate::session::Target::from_effective(&e)?.timeout, s))) {
+    let (step, mut s) = match crate::dispatch::client_session(&c, env)
+        .and_then(|(e, s)| Ok((crate::session::Target::from_effective(&e)?.timeout, s)))
+    {
         Ok(t) => t,
         Err(e) => return fail(e),
     };
@@ -540,12 +654,20 @@ mod tests {
     use super::*;
 
     fn put(size: usize) -> Put {
-        Put { line: 1, id: 1, vector: vec![0; size], payload: None }
+        Put {
+            line: 1,
+            id: 1,
+            vector: vec![0; size],
+            payload: None,
+        }
     }
 
     #[test]
     fn a_group_fills_to_each_cap_and_never_starts_empty() {
-        assert!(fits(0, 0, &put(100), 2, 10), "an item over the bytes still makes a group of one");
+        assert!(
+            fits(0, 0, &put(100), 2, 10),
+            "an item over the bytes still makes a group of one"
+        );
         assert!(fits(1, 4, &put(6), 2, 10), "exactly at the byte cap");
         assert!(!fits(1, 4, &put(7), 2, 10), "one byte past it");
         assert!(!fits(2, 0, &put(1), 2, 10), "at the item cap");
@@ -572,7 +694,10 @@ mod tests {
             "BACKPRESSURE vsearch queue is full",
             "CROSSSLOT Keys in request don't hash to the same slot",
         ] {
-            assert!(matches!(write_error(refused), Ack::Rejected(_)), "{refused}");
+            assert!(
+                matches!(write_error(refused), Ack::Rejected(_)),
+                "{refused}"
+            );
         }
         // No code, a fault's code, or a code this build does not know: the
         // reason is not read, so none of these says nothing was written.
@@ -586,9 +711,15 @@ mod tests {
             "ERR [A_FUTURE_CODE] x",
             "ERRvector has 4 dims",
         ] {
-            assert!(matches!(write_error(unknown), Ack::Uncertain(_)), "{unknown}");
+            assert!(
+                matches!(write_error(unknown), Ack::Uncertain(_)),
+                "{unknown}"
+            );
         }
-        assert!(matches!(write_error("NOTDURABLE fsync pending"), Ack::NotDurable(_)));
+        assert!(matches!(
+            write_error("NOTDURABLE fsync pending"),
+            Ack::NotDurable(_)
+        ));
     }
 
     #[test]

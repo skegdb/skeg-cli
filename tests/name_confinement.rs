@@ -16,7 +16,9 @@ fn fbin(path: &Path, n: u32, dim: u32) {
 
 fn opts(root: &Path) -> skeg_cli::BuildOptions {
     skeg_cli::BuildOptions {
-        server: skeg_cli::server::ServerSpec { bin: root.join("no-such-skeg") },
+        server: skeg_cli::server::ServerSpec {
+            bin: root.join("no-such-skeg"),
+        },
         ..skeg_cli::BuildOptions::default()
     }
 }
@@ -25,8 +27,21 @@ fn opts(root: &Path) -> skeg_cli::BuildOptions {
 fn a_refused_name_touches_nothing() {
     let long_bad = "a".repeat(241);
     let refused = [
-        "", ".", "..", "a..b", "../x", "x/y", "x\\y", "/abs", "a\0b", "a:b", "a b", "è", "a\n",
-        "x/../../../escape", long_bad.as_str(),
+        "",
+        ".",
+        "..",
+        "a..b",
+        "../x",
+        "x/y",
+        "x\\y",
+        "/abs",
+        "a\0b",
+        "a:b",
+        "a b",
+        "è",
+        "a\n",
+        "x/../../../escape",
+        long_bad.as_str(),
     ];
     for name in refused {
         let root = tempfile::TempDir::new().unwrap();
@@ -36,10 +51,21 @@ fn a_refused_name_touches_nothing() {
         let Err(err) = skeg_cli::build_index(&input, &output, name, &opts(root.path())) else {
             panic!("name {name:?} must be refused");
         };
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "name {name:?}: {err}");
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "name {name:?}: {err}"
+        );
         assert!(!output.exists(), "name {name:?} created --output");
-        let left: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, vec![std::ffi::OsString::from("v.fbin")], "name {name:?} left files");
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from("v.fbin")],
+            "name {name:?} left files"
+        );
     }
 }
 
@@ -50,8 +76,12 @@ fn an_accepted_name_reaches_the_server() {
         let root = tempfile::TempDir::new().unwrap();
         let input = root.path().join("v.fbin");
         fbin(&input, 32, 4);
-        let err = skeg_cli::build_index(&input, &root.path().join("out"), name, &opts(root.path())).unwrap_err();
-        assert!(err.to_string().contains("cannot start the server"), "name {name:?}: {err}");
+        let err = skeg_cli::build_index(&input, &root.path().join("out"), name, &opts(root.path()))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot start the server"),
+            "name {name:?}: {err}"
+        );
     }
 }
 
@@ -59,7 +89,8 @@ fn an_accepted_name_reaches_the_server() {
 fn build_index_from_applies_the_same_rule() {
     let root = tempfile::TempDir::new().unwrap();
     let output = root.path().join("out");
-    let Err(err) = skeg_cli::build_index_from(&[0.0; 8], 2, 4, &output, "../x", &opts(root.path())) else {
+    let Err(err) = skeg_cli::build_index_from(&[0.0; 8], 2, 4, &output, "../x", &opts(root.path()))
+    else {
         panic!("a path name must be refused");
     };
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);

@@ -53,7 +53,12 @@ pub struct BuildStats {
 /// A bad name, input or output; a non-finite value (named by row); or any
 /// server failure. On error a directory this call created or found empty is
 /// emptied again.
-pub fn build_index(input: &Path, output: &Path, name: &str, opts: &BuildOptions) -> io::Result<BuildStats> {
+pub fn build_index(
+    input: &Path,
+    output: &Path,
+    name: &str,
+    opts: &BuildOptions,
+) -> io::Result<BuildStats> {
     check_index_name(name)?;
     let (offset, n, dim) = read_header(input)?;
     check_shape(n, dim)?;
@@ -65,12 +70,16 @@ pub fn build_index(input: &Path, output: &Path, name: &str, opts: &BuildOptions)
     let mut file = File::open(input)?;
     let have = file.metadata()?.len();
     if have < need as u64 {
-        return Err(bad_data(format!("truncated input: {need} bytes needed, {have} present")));
+        return Err(bad_data(format!(
+            "truncated input: {need} bytes needed, {have} present"
+        )));
     }
     file.seek(SeekFrom::Start(offset as u64))?;
     let mut reader = BufReader::with_capacity((need - offset).min(1 << 20), file);
     let mut next = |row: &mut [u8]| reader.read_exact(row);
-    with_new_store(output, opts, |conn| load(conn, name, n, dim, opts, &mut next))
+    with_new_store(output, opts, |conn| {
+        load(conn, name, n, dim, opts, &mut next)
+    })
 }
 
 /// [`build_index`] over rows already in memory, row-major.
@@ -96,13 +105,17 @@ pub fn build_index_from(
     }
     let mut rows = vectors.chunks_exact(dim);
     let mut next = |row: &mut [u8]| {
-        let src = rows.next().ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        let src = rows
+            .next()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         for (dst, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(src) {
             dst.copy_from_slice(&x.to_le_bytes());
         }
         Ok(())
     };
-    with_new_store(output, opts, |conn| load(conn, name, n, dim, opts, &mut next))
+    with_new_store(output, opts, |conn| {
+        load(conn, name, n, dim, opts, &mut next)
+    })
 }
 
 fn check_shape(n: usize, dim: usize) -> io::Result<()> {
@@ -110,7 +123,10 @@ fn check_shape(n: usize, dim: usize) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty dataset"));
     }
     if u32::try_from(dim).is_err() || u64::try_from(n).is_err() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "dataset shape out of range"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "dataset shape out of range",
+        ));
     }
     Ok(())
 }
@@ -127,7 +143,10 @@ fn with_new_store(
             if entries.next().is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    format!("{} is not empty: build writes only into a new directory", output.display()),
+                    format!(
+                        "{} is not empty: build writes only into a new directory",
+                        output.display()
+                    ),
                 ));
             }
         }
@@ -138,7 +157,12 @@ fn with_new_store(
         let server = Server::start(&opts.server, output, false)?;
         let (kind, bytes_disk, n, dim) = work(&mut server.connect()?)?;
         server.stop()?;
-        Ok(BuildStats { n, dim, kind, bytes_disk })
+        Ok(BuildStats {
+            n,
+            dim,
+            kind,
+            bytes_disk,
+        })
     };
     run().inspect_err(|_| empty_dir(output))
 }
@@ -167,7 +191,11 @@ fn load(
 ) -> io::Result<(String, u64, usize, usize)> {
     let row_bytes = dim * 4;
     let dim_s = dim.to_string();
-    let mut create = vec!["SKEG.VINDEX.CREATE".to_owned(), name.to_owned(), dim_s.clone()];
+    let mut create = vec![
+        "SKEG.VINDEX.CREATE".to_owned(),
+        name.to_owned(),
+        dim_s.clone(),
+    ];
     if let Some(kind) = &opts.kind {
         create.extend(["KIND".to_owned(), kind.clone()]);
     }
@@ -185,9 +213,17 @@ fn load(
         args.push(name.as_bytes().to_vec());
         for i in done..done + take {
             let mut row = vec![0u8; row_bytes];
-            next_row(&mut row).map_err(|e| io::Error::new(e.kind(), format!("reading row {i}: {e}")))?;
-            if let Some(j) = row.as_chunks::<4>().0.iter().position(|c| !f32::from_le_bytes(*c).is_finite()) {
-                return Err(bad_data(format!("row {i}, column {j}: not a finite number")));
+            next_row(&mut row)
+                .map_err(|e| io::Error::new(e.kind(), format!("reading row {i}: {e}")))?;
+            if let Some(j) = row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .position(|c| !f32::from_le_bytes(*c).is_finite())
+            {
+                return Err(bad_data(format!(
+                    "row {i}, column {j}: not a finite number"
+                )));
             }
             args.push(i.to_string().into_bytes());
             args.push(row);
@@ -197,17 +233,31 @@ fn load(
         check_items(&reply, done, take)?;
         done += take;
     }
-    conn.ok("SKEG.VINDEX.CONSOLIDATE", &[b"SKEG.VINDEX.CONSOLIDATE".as_slice(), name.as_bytes()])?;
-    let info = conn.ok("SKEG.VINDEX.INFO", &[b"SKEG.VINDEX.INFO".as_slice(), name.as_bytes()])?;
-    let count = resp::field(&info, "count").map(resp::text).unwrap_or_default();
-    let got_dim = resp::field(&info, "dim").map(resp::text).unwrap_or_default();
+    conn.ok(
+        "SKEG.VINDEX.CONSOLIDATE",
+        &[b"SKEG.VINDEX.CONSOLIDATE".as_slice(), name.as_bytes()],
+    )?;
+    let info = conn.ok(
+        "SKEG.VINDEX.INFO",
+        &[b"SKEG.VINDEX.INFO".as_slice(), name.as_bytes()],
+    )?;
+    let count = resp::field(&info, "count")
+        .map(resp::text)
+        .unwrap_or_default();
+    let got_dim = resp::field(&info, "dim")
+        .map(resp::text)
+        .unwrap_or_default();
     if count != n.to_string() || got_dim != dim_s {
         return Err(io::Error::other(format!(
             "the server reports count={count} dim={got_dim} after loading {n} rows of dim {dim}"
         )));
     }
-    let kind = resp::field(&info, "kind").map(resp::text).unwrap_or_default();
-    let bytes_disk = resp::text(resp::field(&info, "bytes_disk").unwrap_or(&Frame::Null)).parse().unwrap_or(0);
+    let kind = resp::field(&info, "kind")
+        .map(resp::text)
+        .unwrap_or_default();
+    let bytes_disk = resp::text(resp::field(&info, "bytes_disk").unwrap_or(&Frame::Null))
+        .parse()
+        .unwrap_or(0);
     Ok((kind, bytes_disk, n, dim))
 }
 
@@ -215,11 +265,18 @@ fn load(
 fn check_items(reply: &Frame, first_row: usize, sent: usize) -> io::Result<()> {
     let items = match reply {
         Frame::Array(items) if items.len() == sent => items,
-        _ => return Err(io::Error::other(format!("SKEG.VMSET: {sent} rows sent, reply {reply:?}"))),
+        _ => {
+            return Err(io::Error::other(format!(
+                "SKEG.VMSET: {sent} rows sent, reply {reply:?}"
+            )));
+        }
     };
     for (i, item) in items.iter().enumerate() {
         if resp::text(item) != "OK" {
-            return Err(io::Error::other(format!("SKEG.VMSET: row {} refused: {item:?}", first_row + i)));
+            return Err(io::Error::other(format!(
+                "SKEG.VMSET: row {} refused: {item:?}",
+                first_row + i
+            )));
         }
     }
     Ok(())

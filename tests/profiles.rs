@@ -15,7 +15,9 @@ struct Fx {
 
 impl Fx {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().unwrap() }
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
     }
 
     fn file(&self) -> PathBuf {
@@ -35,7 +37,11 @@ impl Fx {
         c.envs(env.iter().copied());
         let o = c.output().unwrap();
         for text in [&o.stdout, &o.stderr] {
-            assert!(!String::from_utf8_lossy(text).contains(SENTINEL), "a password file's path was shown: {}", String::from_utf8_lossy(text));
+            assert!(
+                !String::from_utf8_lossy(text).contains(SENTINEL),
+                "a password file's path was shown: {}",
+                String::from_utf8_lossy(text)
+            );
         }
         o
     }
@@ -62,7 +68,10 @@ fn err(o: &Output) -> String {
 }
 
 fn names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     v.sort();
     v
 }
@@ -71,19 +80,58 @@ fn names(dir: &Path) -> Vec<String> {
 fn a_profile_is_added_listed_used_shown_and_removed() {
     let f = Fx::new();
     let pw = format!("/secrets/{SENTINEL}");
-    f.ok(&["add", "prod", "--addr", "10.0.0.5:6379", "--user", "ops", "--password-file", &pw, "--timeout", "9000"]);
-    assert_eq!(std::fs::metadata(f.file()).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(names(f.dir.path()), ["client.json", "client.json.lock"], "a temporary was left");
+    f.ok(&[
+        "add",
+        "prod",
+        "--addr",
+        "10.0.0.5:6379",
+        "--user",
+        "ops",
+        "--password-file",
+        &pw,
+        "--timeout",
+        "9000",
+    ]);
+    assert_eq!(
+        std::fs::metadata(f.file()).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        names(f.dir.path()),
+        ["client.json", "client.json.lock"],
+        "a temporary was left"
+    );
     assert!(f.ok(&["list"]).contains("prod"));
     f.ok(&["use", "prod"]);
     let shown = f.json(&["show", "--json"], &[]);
     assert_eq!(shown["schema_version"], 1);
     let d = &shown["data"];
     assert_eq!(d["profile"], "prod");
-    assert_eq!((d["addr"]["value"].as_str(), d["addr"]["source"].as_str()), (Some("10.0.0.5:6379"), Some("profile")));
-    assert_eq!((d["user"]["value"].as_str(), d["password_file"]["value"].as_str()), (Some("ops"), Some("set")));
-    assert_eq!((d["timeout_ms"]["value"].as_u64(), d["timeout_ms"]["source"].as_str()), (Some(9000), Some("profile")));
-    assert_eq!((d["connect_timeout_ms"]["value"].as_u64(), d["connect_timeout_ms"]["source"].as_str()), (Some(5000), Some("default")));
+    assert_eq!(
+        (d["addr"]["value"].as_str(), d["addr"]["source"].as_str()),
+        (Some("10.0.0.5:6379"), Some("profile"))
+    );
+    assert_eq!(
+        (
+            d["user"]["value"].as_str(),
+            d["password_file"]["value"].as_str()
+        ),
+        (Some("ops"), Some("set"))
+    );
+    assert_eq!(
+        (
+            d["timeout_ms"]["value"].as_u64(),
+            d["timeout_ms"]["source"].as_str()
+        ),
+        (Some(9000), Some("profile"))
+    );
+    assert_eq!(
+        (
+            d["connect_timeout_ms"]["value"].as_u64(),
+            d["connect_timeout_ms"]["source"].as_str()
+        ),
+        (Some(5000), Some("default"))
+    );
     f.ok(&["remove", "prod"]);
     assert!(!f.ok(&["list"]).contains("prod"));
 }
@@ -95,13 +143,26 @@ fn each_field_comes_from_its_first_source() {
     let f = Fx::new();
     f.ok(&["add", "prod", "--addr", "10.0.0.5:6379", "--user", "ops"]);
     f.ok(&["use", "prod"]);
-    let env = [("SKEG_CLIENT__ADDR", "10.0.0.6:6379"), ("SKEG_ADDR", "10.9.9.9:1"), ("SKEG_CLIENT__USER", "envuser")];
+    let env = [
+        ("SKEG_CLIENT__ADDR", "10.0.0.6:6379"),
+        ("SKEG_ADDR", "10.9.9.9:1"),
+        ("SKEG_CLIENT__USER", "envuser"),
+    ];
     let d = &f.json(&["show", "--json"], &env)["data"];
-    assert_eq!((d["addr"]["value"].as_str(), d["addr"]["source"].as_str()), (Some("10.0.0.6:6379"), Some("env")));
+    assert_eq!(
+        (d["addr"]["value"].as_str(), d["addr"]["source"].as_str()),
+        (Some("10.0.0.6:6379"), Some("env"))
+    );
     assert_eq!(d["user"]["source"], "env");
     let d = &f.json(&["show", "--json", "--addr", "10.0.0.7:6379"], &env)["data"];
-    assert_eq!((d["addr"]["value"].as_str(), d["addr"]["source"].as_str()), (Some("10.0.0.7:6379"), Some("flag")));
-    let d = &f.json(&["show", "--json", "--profile", "prod"], &[("SKEG_CLIENT__PROFILE", "ghost")])["data"];
+    assert_eq!(
+        (d["addr"]["value"].as_str(), d["addr"]["source"].as_str()),
+        (Some("10.0.0.7:6379"), Some("flag"))
+    );
+    let d = &f.json(
+        &["show", "--json", "--profile", "prod"],
+        &[("SKEG_CLIENT__PROFILE", "ghost")],
+    )["data"];
     assert_eq!(d["profile"], "prod", "--profile is not the first source");
 }
 
@@ -111,7 +172,10 @@ fn a_missing_profile_or_address_is_a_usage_error() {
     let o = f.run(&["show", "--profile", "ghost"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(err(&o).contains("no profile \"ghost\""), "{}", err(&o));
-    let o = f.run_env(&["show"], &[("SKEG_ADDR", "10.9.9.9:1"), ("SKEG_CONFIG", "/nonexistent")]);
+    let o = f.run_env(
+        &["show"],
+        &[("SKEG_ADDR", "10.9.9.9:1"), ("SKEG_CONFIG", "/nonexistent")],
+    );
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(err(&o).contains("no address"), "{}", err(&o));
     let o = f.run(&["use", "ghost"]);
@@ -177,12 +241,28 @@ const ONE: &str = r#"{"schema_version":1,"default":"a","profiles":{"a":{"addr":"
 fn a_shadowed_bad_timeout_does_not_refuse_the_winning_flag() {
     let f = Fx::new();
     profile_file(&f, ONE);
-    for (flag, var, field) in [("--timeout", "SKEG_CLIENT__TIMEOUT_MS", "timeout_ms"), ("--connect-timeout", "SKEG_CLIENT__CONNECT_TIMEOUT_MS", "connect_timeout_ms")] {
+    for (flag, var, field) in [
+        ("--timeout", "SKEG_CLIENT__TIMEOUT_MS", "timeout_ms"),
+        (
+            "--connect-timeout",
+            "SKEG_CLIENT__CONNECT_TIMEOUT_MS",
+            "connect_timeout_ms",
+        ),
+    ] {
         for bad in ["bad", "0", "99999999999999999999999"] {
             let d = &f.json(&["show", "--json", flag, "9000"], &[(var, bad)])["data"];
-            assert_eq!((d[field]["value"].as_u64(), d[field]["source"].as_str()), (Some(9000), Some("flag")), "{var}={bad}");
+            assert_eq!(
+                (d[field]["value"].as_u64(), d[field]["source"].as_str()),
+                (Some(9000), Some("flag")),
+                "{var}={bad}"
+            );
             let o = f.run_env(&["show"], &[(var, bad)]);
-            assert_eq!(o.status.code(), Some(2), "{var}={bad} with no flag: {}", err(&o));
+            assert_eq!(
+                o.status.code(),
+                Some(2),
+                "{var}={bad} with no flag: {}",
+                err(&o)
+            );
         }
     }
 }
@@ -199,14 +279,30 @@ fn environment_paths_keep_their_bytes() {
         "SKEG_CLIENT__ADDR" => Some(bad_addr.clone()),
         _ => None,
     };
-    let file = skeg_cli::profile::Profiles { schema_version: 1, ..Default::default() };
-    let mut flags = skeg_cli::profile::Flags { addr: Some("10.0.0.9:1".into()), ..Default::default() };
+    let file = skeg_cli::profile::Profiles {
+        schema_version: 1,
+        ..Default::default()
+    };
+    let mut flags = skeg_cli::profile::Flags {
+        addr: Some("10.0.0.9:1".into()),
+        ..Default::default()
+    };
     let e = skeg_cli::profile::resolve(&flags, &env, &file).unwrap();
-    assert_eq!(e.password_file.value.as_deref().map(|p| p.as_os_str().as_bytes()), Some(&b"/tmp/skeg-\xff\xfe/pw"[..]));
+    assert_eq!(
+        e.password_file
+            .value
+            .as_deref()
+            .map(|p| p.as_os_str().as_bytes()),
+        Some(&b"/tmp/skeg-\xff\xfe/pw"[..])
+    );
     assert_eq!(e.addr.value.as_deref(), Some("10.0.0.9:1"));
     flags.addr = None;
     let refused = skeg_cli::profile::resolve(&flags, &env, &file).unwrap_err();
-    assert!(refused.message.contains("SKEG_CLIENT__ADDR"), "{}", refused.message);
+    assert!(
+        refused.message.contains("SKEG_CLIENT__ADDR"),
+        "{}",
+        refused.message
+    );
 }
 
 /// Who may have written the file decides where credentials go: only the
@@ -215,13 +311,26 @@ fn environment_paths_keep_their_bytes() {
 fn a_profiles_file_writable_through_an_acl_is_refused() {
     let f = Fx::new();
     profile_file(&f, ONE);
-    assert_eq!(f.run(&["list"]).status.code(), Some(0), "the same file without an ACL");
+    assert_eq!(
+        f.run(&["list"]).status.code(),
+        Some(0),
+        "the same file without an ACL"
+    );
     let grant = if cfg!(target_os = "macos") {
-        Command::new("/bin/chmod").args(["+a", "everyone allow write"]).arg(f.file()).status()
+        Command::new("/bin/chmod")
+            .args(["+a", "everyone allow write"])
+            .arg(f.file())
+            .status()
     } else {
-        Command::new("setfacl").args(["-m", "u:nobody:w"]).arg(f.file()).status()
+        Command::new("setfacl")
+            .args(["-m", "u:nobody:w"])
+            .arg(f.file())
+            .status()
     };
-    assert!(grant.is_ok_and(|s| s.success()), "could not set the test's ACL");
+    assert!(
+        grant.is_ok_and(|s| s.success()),
+        "could not set the test's ACL"
+    );
     let before = std::fs::read(f.file()).unwrap();
     let o = f.run(&["list"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
@@ -234,18 +343,35 @@ fn a_profiles_file_writable_through_an_acl_is_refused() {
 #[test]
 fn a_fifo_or_an_oversized_file_is_refused_at_once() {
     let f = Fx::new();
-    assert!(Command::new("mkfifo").arg(f.file()).status().unwrap().success());
+    assert!(
+        Command::new("mkfifo")
+            .arg(f.file())
+            .status()
+            .unwrap()
+            .success()
+    );
     let t = std::time::Instant::now();
     let o = f.run(&["list"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "the loader waited on a FIFO");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(5),
+        "the loader waited on a FIFO"
+    );
     std::fs::remove_file(f.file()).unwrap();
     profile_file(&f, &format!("{}{}", ONE, " ".repeat(1 << 20)));
     let o = f.run(&["list"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(err(&o).contains("1048576"), "{}", err(&o));
-    let many: Vec<String> = (0..257).map(|i| format!(r#""p{i}":{{"addr":"10.0.0.5:1","protocol":"resp3"}}"#)).collect();
-    profile_file(&f, &format!(r#"{{"schema_version":1,"default":null,"profiles":{{{}}}}}"#, many.join(",")));
+    let many: Vec<String> = (0..257)
+        .map(|i| format!(r#""p{i}":{{"addr":"10.0.0.5:1","protocol":"resp3"}}"#))
+        .collect();
+    profile_file(
+        &f,
+        &format!(
+            r#"{{"schema_version":1,"default":null,"profiles":{{{}}}}}"#,
+            many.join(",")
+        ),
+    );
     let o = f.run(&["list"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert!(err(&o).contains("256"), "{}", err(&o));
@@ -257,7 +383,12 @@ fn a_fifo_or_an_oversized_file_is_refused_at_once() {
 fn json_failures_are_structured() {
     let f = Fx::new();
     let cases: Vec<(&str, Vec<&str>, i32, &str)> = vec![
-        ("no such profile", vec!["show", "--json", "--profile", "ghost"], 2, "usage"),
+        (
+            "no such profile",
+            vec!["show", "--json", "--profile", "ghost"],
+            2,
+            "usage",
+        ),
         ("usage", vec!["show", "--json", "--frob"], 2, "usage"),
         ("malformed", vec!["list", "--json"], 2, "usage"),
         ("unreadable", vec!["list", "--json"], 1, "operational"),
@@ -273,10 +404,28 @@ fn json_failures_are_structured() {
         }
         let o = f.run(&args);
         assert_eq!(o.status.code(), Some(code), "{why}: {}", err(&o));
-        assert!(o.stdout.is_empty(), "{why}: stdout {}", String::from_utf8_lossy(&o.stdout));
-        let e: serde_json::Value = serde_json::from_slice(&o.stderr).unwrap_or_else(|x| panic!("{why}: stderr is not JSON ({x}): {}", err(&o)));
-        assert_eq!((e["schema_version"].as_u64(), e["outcome"].as_str(), e["error"]["code"].as_str()), (Some(1), Some("error"), Some(kind)), "{why}: {e}");
-        assert!(e["error"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{why}: {e}");
+        assert!(
+            o.stdout.is_empty(),
+            "{why}: stdout {}",
+            String::from_utf8_lossy(&o.stdout)
+        );
+        let e: serde_json::Value = serde_json::from_slice(&o.stderr)
+            .unwrap_or_else(|x| panic!("{why}: stderr is not JSON ({x}): {}", err(&o)));
+        assert_eq!(
+            (
+                e["schema_version"].as_u64(),
+                e["outcome"].as_str(),
+                e["error"]["code"].as_str()
+            ),
+            (Some(1), Some("error"), Some(kind)),
+            "{why}: {e}"
+        );
+        assert!(
+            e["error"]["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty()),
+            "{why}: {e}"
+        );
     }
 }
 
@@ -289,7 +438,11 @@ fn one_user(len: usize) -> skeg_cli::profile::Profiles {
         connect_timeout_ms: None,
         timeout_ms: None,
     };
-    skeg_cli::profile::Profiles { schema_version: 1, default: None, profiles: [("a".to_owned(), p)].into() }
+    skeg_cli::profile::Profiles {
+        schema_version: 1,
+        default: None,
+        profiles: [("a".to_owned(), p)].into(),
+    }
 }
 
 /// The writer holds the reader's bound: a file of exactly the limit is
@@ -310,11 +463,19 @@ fn the_writer_keeps_the_reader_s_bound_to_the_byte() {
         if written {
             r.unwrap_or_else(|e| panic!("{target} bytes: {}", e.message));
             assert_eq!(std::fs::metadata(f.file()).unwrap().len() as usize, target);
-            assert_eq!(load(&f.file()).unwrap(), one_user(target - empty), "the file the writer wrote was not read back");
+            assert_eq!(
+                load(&f.file()).unwrap(),
+                one_user(target - empty),
+                "the file the writer wrote was not read back"
+            );
         } else {
             let e = r.expect_err("a file past the bound was written");
             assert!(e.message.contains(&MAX_BYTES.to_string()), "{}", e.message);
-            assert_eq!(std::fs::read(f.file()).unwrap(), before, "a refused update changed the file");
+            assert_eq!(
+                std::fs::read(f.file()).unwrap(),
+                before,
+                "a refused update changed the file"
+            );
         }
     }
 }
@@ -324,11 +485,29 @@ fn the_writer_keeps_the_reader_s_bound_to_the_byte() {
 #[test]
 fn a_rewrite_past_the_bound_leaves_the_file() {
     let f = Fx::new();
-    let users: Vec<String> = (0..256).map(|i| format!(r#""p{i}":{{"addr":"10.0.0.5:1","protocol":"resp3","user":"{}"}}"#, "u".repeat(4020))).collect();
-    let compact = format!(r#"{{"schema_version":1,"default":null,"profiles":{{{}}}}}"#, users.join(","));
-    assert!(compact.len() <= skeg_cli::profile::MAX_BYTES, "{}", compact.len());
+    let users: Vec<String> = (0..256)
+        .map(|i| {
+            format!(
+                r#""p{i}":{{"addr":"10.0.0.5:1","protocol":"resp3","user":"{}"}}"#,
+                "u".repeat(4020)
+            )
+        })
+        .collect();
+    let compact = format!(
+        r#"{{"schema_version":1,"default":null,"profiles":{{{}}}}}"#,
+        users.join(",")
+    );
+    assert!(
+        compact.len() <= skeg_cli::profile::MAX_BYTES,
+        "{}",
+        compact.len()
+    );
     profile_file(&f, &compact);
-    assert_eq!(f.run(&["list"]).status.code(), Some(0), "the compact file is read");
+    assert_eq!(
+        f.run(&["list"]).status.code(),
+        Some(0),
+        "the compact file is read"
+    );
     let o = f.run(&["use", "p0"]);
     assert_eq!(o.status.code(), Some(2), "{}", err(&o));
     assert_eq!(std::fs::read_to_string(f.file()).unwrap(), compact);

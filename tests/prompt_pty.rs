@@ -22,7 +22,15 @@ fn pty() -> Pty {
     let (mut m, mut s) = (0, 0);
     // SAFETY: openpty writes two descriptors into the integers given; the
     // name, termios and window arguments may be null.
-    let r = unsafe { libc::openpty(&raw mut m, &raw mut s, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+    let r = unsafe {
+        libc::openpty(
+            &raw mut m,
+            &raw mut s,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
     assert_eq!(r, 0, "openpty: {}", std::io::Error::last_os_error());
     // SAFETY: both descriptors are new and owned here.
     let (master, slave) = unsafe { (File::from_raw_fd(m), File::from_raw_fd(s)) };
@@ -37,7 +45,11 @@ fn pty() -> Pty {
             sink.lock().unwrap().extend_from_slice(&b[..n]);
         }
     });
-    Pty { master, slave, shown }
+    Pty {
+        master,
+        slave,
+        shown,
+    }
 }
 
 #[allow(unsafe_code)]
@@ -53,11 +65,19 @@ fn lflag(f: &File) -> libc::tcflag_t {
 #[allow(unsafe_code)]
 fn real_set(fd: i32, t: &libc::termios) -> std::io::Result<()> {
     // SAFETY: an open descriptor and a mode read from it, then changed.
-    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, t) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, t) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// The prompt on `p`'s terminal for `user`, with `keys` typed after it.
-fn prompt(p: &Pty, user: &'static str, keys: &[u8]) -> (Result<Vec<u8>, skeg_cli::error::CliError>, Duration) {
+fn prompt(
+    p: &Pty,
+    user: &'static str,
+    keys: &[u8],
+) -> (Result<Vec<u8>, skeg_cli::error::CliError>, Duration) {
     let slave = p.slave.try_clone().unwrap();
     let start = Instant::now();
     let job = std::thread::spawn(move || prompt_on(&slave, user, &real_set));
@@ -65,7 +85,11 @@ fn prompt(p: &Pty, user: &'static str, keys: &[u8]) -> (Result<Vec<u8>, skeg_cli
     (&p.master).write_all(keys).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while !job.is_finished() {
-        assert!(Instant::now() < deadline, "the prompt still waits after {:?}", start.elapsed());
+        assert!(
+            Instant::now() < deadline,
+            "the prompt still waits after {:?}",
+            start.elapsed()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     (job.join().unwrap(), start.elapsed())
@@ -85,7 +109,11 @@ fn a_typed_password_is_read_and_not_shown_and_the_mode_comes_back() {
     let out = shown(&p);
     assert!(out.contains("password for ops"), "{out:?}");
     assert!(!out.contains("s3c"), "the password was echoed: {out:?}");
-    assert_eq!(lflag(&p.slave), before, "the terminal's mode did not come back");
+    assert_eq!(
+        lflag(&p.slave),
+        before,
+        "the terminal's mode did not come back"
+    );
 }
 
 #[test]
@@ -93,7 +121,10 @@ fn ctrl_c_cancels_without_enter() {
     let p = pty();
     let before = lflag(&p.slave);
     let (r, took) = prompt(&p, "ops", b"abc\x03");
-    assert_eq!(r.expect_err("a cancelled prompt gave a password").code, ErrorCode::Interrupted);
+    assert_eq!(
+        r.expect_err("a cancelled prompt gave a password").code,
+        ErrorCode::Interrupted
+    );
     assert!(took < Duration::from_secs(1), "Ctrl-C took {took:?}");
     assert_eq!(lflag(&p.slave), before);
 }
@@ -103,7 +134,10 @@ fn ctrl_d_on_an_empty_line_is_the_end_of_input() {
     let p = pty();
     let before = lflag(&p.slave);
     let (r, _) = prompt(&p, "ops", b"\x04");
-    assert_eq!(r.expect_err("an empty prompt gave a password").code, ErrorCode::Usage);
+    assert_eq!(
+        r.expect_err("an empty prompt gave a password").code,
+        ErrorCode::Usage
+    );
     assert_eq!(lflag(&p.slave), before);
 }
 
@@ -118,8 +152,15 @@ fn a_mode_that_cannot_be_set_stops_the_prompt_before_it_reads() {
     (&p.master).write_all(b"pw\r").unwrap();
     std::thread::sleep(Duration::from_millis(50));
     let r = prompt_on(&p.slave, "ops", &refuse);
-    assert_eq!(r.expect_err("a prompt without its mode read a password").code, ErrorCode::Operational);
-    assert!(!shown(&p).contains("password for"), "the prompt asked with echo on");
+    assert_eq!(
+        r.expect_err("a prompt without its mode read a password")
+            .code,
+        ErrorCode::Operational
+    );
+    assert!(
+        !shown(&p).contains("password for"),
+        "the prompt asked with echo on"
+    );
     assert_eq!(lflag(&p.slave), before);
 }
 

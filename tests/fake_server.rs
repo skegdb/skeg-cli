@@ -25,9 +25,18 @@ fn main() {
         return fake_main();
     }
     let tests: [(&str, fn()); 3] = [
-        ("a_server_of_another_series_is_not_driven", a_server_of_another_series_is_not_driven),
-        ("a_count_that_disagrees_with_the_rows_sent_fails_the_build", a_count_that_disagrees_with_the_rows_sent_fails_the_build),
-        ("a_refused_login_is_an_error_not_an_anonymous_session", a_refused_login_is_an_error_not_an_anonymous_session),
+        (
+            "a_server_of_another_series_is_not_driven",
+            a_server_of_another_series_is_not_driven,
+        ),
+        (
+            "a_count_that_disagrees_with_the_rows_sent_fails_the_build",
+            a_count_that_disagrees_with_the_rows_sent_fails_the_build,
+        ),
+        (
+            "a_refused_login_is_an_error_not_an_anonymous_session",
+            a_refused_login_is_an_error_not_an_anonymous_session,
+        ),
     ];
     let mut failed = 0;
     for (name, f) in tests {
@@ -35,7 +44,11 @@ fn main() {
         println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
         failed += usize::from(!ok);
     }
-    println!("test result: {}. {} passed; {failed} failed", if failed == 0 { "ok" } else { "FAILED" }, tests.len() - failed);
+    println!(
+        "test result: {}. {} passed; {failed} failed",
+        if failed == 0 { "ok" } else { "FAILED" },
+        tests.len() - failed
+    );
     std::process::exit(i32::from(failed > 0));
 }
 
@@ -49,7 +62,11 @@ fn fake() -> PathBuf {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skeg");
         let me = std::env::current_exe().unwrap();
-        std::fs::write(&path, format!("#!/bin/sh\nFAKE_SKEG=1 exec '{}' \"$@\"\n", me.display())).unwrap();
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\nFAKE_SKEG=1 exec '{}' \"$@\"\n", me.display()),
+        )
+        .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         (dir, path)
     });
@@ -60,7 +77,9 @@ fn fake() -> PathBuf {
 /// its environment, which the CLI passes on (they are not `SKEG_*`).
 fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _held = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _held = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (k, v) in vars {
         // SAFETY: serialised by LOCK; no other thread of this test binary
         // reads the environment meanwhile.
@@ -76,19 +95,33 @@ fn with_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
 fn a_server_of_another_series_is_not_driven() {
     let dir = tempfile::tempdir().unwrap();
     for v in ["0.7.3", "0.9.0"] {
-        let err = with_env(&[("FAKE_SKEG_VERSION", v)], || Server::start(&ServerSpec { bin: fake() }, dir.path(), true))
-            .err()
-            .expect("another series");
-        assert!(err.to_string().contains("this CLI drives a 0.8.x server"), "{v}: {err}");
+        let err = with_env(&[("FAKE_SKEG_VERSION", v)], || {
+            Server::start(&ServerSpec { bin: fake() }, dir.path(), true)
+        })
+        .err()
+        .expect("another series");
+        assert!(
+            err.to_string().contains("this CLI drives a 0.8.x server"),
+            "{v}: {err}"
+        );
     }
 }
 
 fn a_count_that_disagrees_with_the_rows_sent_fails_the_build() {
     let root = tempfile::tempdir().unwrap();
     let out = root.path().join("s");
-    let opts = BuildOptions { server: ServerSpec { bin: fake() }, ..BuildOptions::default() };
-    let err = with_env(&[("FAKE_SKEG_COUNT", "7")], || build_index_from(&[0.5; 32], 8, 4, &out, "x", &opts)).unwrap_err();
-    assert!(err.to_string().contains("the server reports count=7"), "{err}");
+    let opts = BuildOptions {
+        server: ServerSpec { bin: fake() },
+        ..BuildOptions::default()
+    };
+    let err = with_env(&[("FAKE_SKEG_COUNT", "7")], || {
+        build_index_from(&[0.5; 32], 8, 4, &out, "x", &opts)
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("the server reports count=7"),
+        "{err}"
+    );
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
 }
 
@@ -104,14 +137,26 @@ impl Drop for Running {
 fn running() -> Running {
     let mut child = Command::new(fake()).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    let addr = line.split_once(" listening on ").unwrap().1.split_whitespace().next().unwrap().to_owned();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .split_once(" listening on ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
     Running(child, addr)
 }
 
 fn a_refused_login_is_an_error_not_an_anonymous_session() {
     let srv = running();
-    let login = skeg_cli::stats::Login { user: "alice", password: b"wrong" };
+    let login = skeg_cli::stats::Login {
+        user: "alice",
+        password: b"wrong",
+    };
     let err = skeg_cli::stats::fetch(&srv.1, Some(&login)).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
     assert!(err.to_string().contains("login refused"), "{err}");
@@ -121,7 +166,10 @@ fn fake_main() {
     let version = std::env::var("FAKE_SKEG_VERSION").unwrap_or_else(|_| "0.8.0".to_owned());
     let count = std::env::var("FAKE_SKEG_COUNT").unwrap_or_else(|_| "0".to_owned());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    println!("skeg {version} listening on {} (resp3)", listener.local_addr().unwrap());
+    println!(
+        "skeg {version} listening on {} (resp3)",
+        listener.local_addr().unwrap()
+    );
     for stream in listener.incoming().flatten() {
         let (v, c) = (version.clone(), count.clone());
         std::thread::spawn(move || serve(stream, &v, &c));
@@ -136,11 +184,20 @@ fn serve(stream: TcpStream, version: &str, count: &str) {
         let reply = match cmd.as_str() {
             "HELLO" if args.len() > 2 => "-WRONGPASS invalid username-password pair\r\n".to_owned(),
             "HELLO" => format!("%2\r\n+version\r\n+{version}\r\n+mode\r\n+standalone\r\n"),
-            "SKEG.VINDEX.INFO" => format!("%3\r\n+dim\r\n:4\r\n+count\r\n:{count}\r\n+kind\r\n+tq2\r\n"),
-            "SKEG.VMSET" => format!("*{}\r\n{}", (args.len() - 2) / 3, "+OK\r\n".repeat((args.len() - 2) / 3)),
+            "SKEG.VINDEX.INFO" => {
+                format!("%3\r\n+dim\r\n:4\r\n+count\r\n:{count}\r\n+kind\r\n+tq2\r\n")
+            }
+            "SKEG.VMSET" => format!(
+                "*{}\r\n{}",
+                (args.len() - 2) / 3,
+                "+OK\r\n".repeat((args.len() - 2) / 3)
+            ),
             _ => "+OK\r\n".to_owned(),
         };
-        if w.write_all(reply.as_bytes()).and_then(|()| w.flush()).is_err() {
+        if w.write_all(reply.as_bytes())
+            .and_then(|()| w.flush())
+            .is_err()
+        {
             return;
         }
     }

@@ -7,8 +7,8 @@
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const HELLO_MAP: &[u8] = b"%2\r\n$6\r\nserver\r\n$4\r\nskeg\r\n$7\r\nversion\r\n$5\r\n0.8.0\r\n";
@@ -91,7 +91,15 @@ fn serve(mut s: TcpStream, seen: &Seen, on_ping: fn(usize) -> OnPing, stats: &[u
 
 fn watch(addr: &str, extra: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
-    c.args(["status", "--watch", "--addr", addr, "--client-config", "/nonexistent/skeg-watch/client.json"]).args(extra);
+    c.args([
+        "status",
+        "--watch",
+        "--addr",
+        addr,
+        "--client-config",
+        "/nonexistent/skeg-watch/client.json",
+    ])
+    .args(extra);
     for (k, _) in std::env::vars_os() {
         if k.to_string_lossy().starts_with("SKEG_") {
             c.env_remove(k);
@@ -102,7 +110,10 @@ fn watch(addr: &str, extra: &[&str]) -> Command {
 }
 
 fn records(stdout: &[u8]) -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(stdout).lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not a JSON line ({e}): {l}"))).collect()
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not a JSON line ({e}): {l}")))
+        .collect()
 }
 
 /// Samples one interval apart, none overlapping, over one connection: one
@@ -112,18 +123,65 @@ fn samples_come_one_interval_apart_over_one_connection() {
     let (addr, seen) = server(|_| OnPing::Answer, FIGURES);
     let start = Instant::now();
     // A deadline shorter than the whole watch: each sample has its own.
-    let o = watch(&addr, &["--interval", "200", "--count", "3", "--timeout", "300", "--json"]).output().unwrap();
+    let o = watch(
+        &addr,
+        &[
+            "--interval",
+            "200",
+            "--count",
+            "3",
+            "--timeout",
+            "300",
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
     let took = start.elapsed();
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let r = records(&o.stdout);
     assert_eq!(r.len(), 4, "{r:?}");
     for (i, s) in r[..3].iter().enumerate() {
-        assert_eq!((s["type"].as_str(), s["seq"].as_u64(), s["data"]["reachable"].as_bool()), (Some("sample"), Some(i as u64), Some(true)), "{s}");
-        assert!(s["time"].as_str().is_some_and(|t| t.ends_with('Z') && t.contains('T')), "{s}");
+        assert_eq!(
+            (
+                s["type"].as_str(),
+                s["seq"].as_u64(),
+                s["data"]["reachable"].as_bool()
+            ),
+            (Some("sample"), Some(i as u64), Some(true)),
+            "{s}"
+        );
+        assert!(
+            s["time"]
+                .as_str()
+                .is_some_and(|t| t.ends_with('Z') && t.contains('T')),
+            "{s}"
+        );
     }
-    assert_eq!((r[3]["type"].as_str(), r[3]["samples"].as_u64(), r[3]["reachable"].as_u64()), (Some("summary"), Some(3), Some(3)), "{}", r[3]);
-    assert!(took >= Duration::from_millis(400), "{took:?}: samples closer than their interval");
-    assert_eq!(seen.hellos.load(Ordering::SeqCst), 1, "the healthy connection was not kept");
+    assert_eq!(
+        (
+            r[3]["type"].as_str(),
+            r[3]["samples"].as_u64(),
+            r[3]["reachable"].as_u64()
+        ),
+        (Some("summary"), Some(3), Some(3)),
+        "{}",
+        r[3]
+    );
+    assert!(
+        took >= Duration::from_millis(400),
+        "{took:?}: samples closer than their interval"
+    );
+    assert_eq!(
+        seen.hellos.load(Ordering::SeqCst),
+        1,
+        "the healthy connection was not kept"
+    );
     assert_eq!(seen.pings.load(Ordering::SeqCst), 3);
 }
 
@@ -139,23 +197,65 @@ fn a_slow_or_dropped_server_fails_its_sample_and_the_next_one_recovers() {
         },
         FIGURES,
     );
-    let o = watch(&addr, &["--interval", "300", "--count", "6", "--timeout", "500", "--json"]).output().unwrap();
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = watch(
+        &addr,
+        &[
+            "--interval",
+            "300",
+            "--count",
+            "6",
+            "--timeout",
+            "500",
+            "--json",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let r = records(&o.stdout);
-    let up: Vec<bool> = r[..6].iter().map(|s| s["data"]["reachable"].as_bool().unwrap_or(false)).collect();
+    let up: Vec<bool> = r[..6]
+        .iter()
+        .map(|s| s["data"]["reachable"].as_bool().unwrap_or(false))
+        .collect();
     assert_eq!(up, [true, false, true, false, true, true], "{r:?}");
     assert_eq!(r[1]["data"]["error"]["code"], "timeout", "{}", r[1]);
     assert_eq!(r[6]["type"], "summary");
-    assert_eq!(seen.hellos.load(Ordering::SeqCst), 3, "a reconnect after each failed sample, none on a healthy one");
+    assert_eq!(
+        seen.hellos.load(Ordering::SeqCst),
+        3,
+        "a reconnect after each failed sample, none on a healthy one"
+    );
 }
 
 #[test]
 fn a_refused_figures_section_is_not_an_unavailable_server() {
-    let (addr, _) = server(|_| OnPing::Answer, b"-ERR [DENIED] admin privileges required\r\n");
-    let o = watch(&addr, &["--interval", "100", "--count", "2", "--json"]).output().unwrap();
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let (addr, _) = server(
+        |_| OnPing::Answer,
+        b"-ERR [DENIED] admin privileges required\r\n",
+    );
+    let o = watch(&addr, &["--interval", "100", "--count", "2", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     for s in &records(&o.stdout)[..2] {
-        assert_eq!((s["data"]["reachable"].as_bool(), s["data"]["stats"]["reason"].as_str()), (Some(true), Some("permission_denied")), "{s}");
+        assert_eq!(
+            (
+                s["data"]["reachable"].as_bool(),
+                s["data"]["stats"]["reason"].as_str()
+            ),
+            (Some(true), Some("permission_denied")),
+            "{s}"
+        );
     }
 }
 
@@ -163,7 +263,11 @@ fn a_refused_figures_section_is_not_an_unavailable_server() {
 #[test]
 fn ctrl_c_ends_the_watch_with_its_summary() {
     let (addr, _) = server(|_| OnPing::Answer, FIGURES);
-    let mut child = watch(&addr, &["--interval", "200", "--json"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = watch(&addr, &["--interval", "200", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
     let first = lines.next().expect("no first sample").unwrap();
     assert!(first.contains("\"sample\""), "{first}");
@@ -185,9 +289,16 @@ fn ctrl_c_ends_the_watch_with_its_summary() {
     });
     let rest: Vec<String> = lines.map_while(Result::ok).collect();
     let status = child.wait().unwrap();
-    assert!(sent.elapsed() < Duration::from_secs(3), "Ctrl-C took {:?}", sent.elapsed());
+    assert!(
+        sent.elapsed() < Duration::from_secs(3),
+        "Ctrl-C took {:?}",
+        sent.elapsed()
+    );
     assert_eq!(status.code(), Some(130));
-    assert!(rest.last().is_some_and(|l| l.contains("\"summary\"")), "{rest:?}");
+    assert!(
+        rest.last().is_some_and(|l| l.contains("\"summary\"")),
+        "{rest:?}"
+    );
 }
 
 /// A reader that has gone ends the polling: no --count, and the process
@@ -201,7 +312,11 @@ fn a_closed_reader_ends_the_polling() {
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
     unsafe { libc::close(fds[0]) };
     let write_end = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) };
-    let mut child = watch(&addr, &["--interval", "100", "--json"]).stdout(Stdio::from(write_end)).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = watch(&addr, &["--interval", "100", "--json"])
+        .stdout(Stdio::from(write_end))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
@@ -222,14 +337,33 @@ fn a_closed_reader_ends_the_polling() {
 fn the_last_sample_ends_the_watch_without_a_wait() {
     let (addr, _) = server(|_| OnPing::Answer, FIGURES);
     let start = Instant::now();
-    let o = watch(&addr, &["--interval", "5000", "--count", "1", "--json"]).output().unwrap();
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
-    assert!(start.elapsed() < Duration::from_secs(2), "count 1 waited {:?}", start.elapsed());
+    let o = watch(&addr, &["--interval", "5000", "--count", "1", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "count 1 waited {:?}",
+        start.elapsed()
+    );
     assert_eq!(records(&o.stdout).len(), 2);
     let start = Instant::now();
-    let o = watch(&addr, &["--interval", "800", "--count", "2", "--json"]).output().unwrap();
+    let o = watch(&addr, &["--interval", "800", "--count", "2", "--json"])
+        .output()
+        .unwrap();
     let took = start.elapsed();
     assert_eq!(o.status.code(), Some(0));
-    assert!(took >= Duration::from_millis(800), "count 2 did not keep its interval: {took:?}");
-    assert!(took < Duration::from_millis(1500), "count 2 waited after its last sample: {took:?}");
+    assert!(
+        took >= Duration::from_millis(800),
+        "count 2 did not keep its interval: {took:?}"
+    );
+    assert!(
+        took < Duration::from_millis(1500),
+        "count 2 waited after its last sample: {took:?}"
+    );
 }

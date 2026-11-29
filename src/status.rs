@@ -29,20 +29,38 @@ fn sample(session: &mut Session, login: Option<&Login>) -> Result<serde_json::Va
     let started = Instant::now();
     match session.read(&[b"PING".as_slice()])? {
         Frame::Simple(p) if p == "PONG" => {}
-        other => return Err(CliError { code: ErrorCode::Operational, message: format!("PING answered {other:?}"), write_outcome: None }),
+        other => {
+            return Err(CliError {
+                code: ErrorCode::Operational,
+                message: format!("PING answered {other:?}"),
+                write_outcome: None,
+            });
+        }
     }
     let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
     let stats = match session.read(&[b"SKEG.STATS".as_slice()])? {
-        Frame::Error(m) if refused(&m) => serde_json::json!({"status": "unavailable", "reason": "permission_denied"}),
-        Frame::Error(m) => serde_json::json!({"status": "unavailable", "reason": "error", "message": m}),
+        Frame::Error(m) if refused(&m) => {
+            serde_json::json!({"status": "unavailable", "reason": "permission_denied"})
+        }
+        Frame::Error(m) => {
+            serde_json::json!({"status": "unavailable", "reason": "error", "message": m})
+        }
         f if figures(&f) => serde_json::json!({"status": "available"}),
-        f => serde_json::json!({"status": "unavailable", "reason": "invalid_response", "message": format!("SKEG.STATS answered {}", answer_kind(&f))}),
+        f => {
+            serde_json::json!({"status": "unavailable", "reason": "invalid_response", "message": format!("SKEG.STATS answered {}", answer_kind(&f))})
+        }
     };
     let field = |k: &str| crate::resp::field(&hello, k).map(crate::resp::text);
     let auth_required = crate::resp::field(&hello, "skeg")
         .and_then(|s| crate::resp::field(s, "auth"))
         .and_then(|a| crate::resp::field(a, "required"))
-        .and_then(|r| if let Frame::Boolean(b) = r { Some(*b) } else { None });
+        .and_then(|r| {
+            if let Frame::Boolean(b) = r {
+                Some(*b)
+            } else {
+                None
+            }
+        });
     Ok(serde_json::json!({
         "reachable": true,
         "latency_ms": latency_ms,
@@ -61,8 +79,13 @@ pub(crate) fn figures(f: &Frame) -> bool {
         _ => None,
     };
     text.and_then(|t| t.lines().next()).is_some_and(|first| {
-        let keys: Vec<&str> = first.split_whitespace().filter_map(|kv| kv.split_once('=').map(|(k, _)| k)).collect();
-        ["cache_bytes", "evictions", "n_keys", "budget"].iter().all(|k| keys.contains(k))
+        let keys: Vec<&str> = first
+            .split_whitespace()
+            .filter_map(|kv| kv.split_once('=').map(|(k, _)| k))
+            .collect();
+        ["cache_bytes", "evictions", "n_keys", "budget"]
+            .iter()
+            .all(|k| keys.contains(k))
     })
 }
 
@@ -90,17 +113,30 @@ pub(crate) fn refused(m: &str) -> bool {
 pub fn render(d: &serde_json::Value) -> String {
     use crate::output::cell;
     let s = |v: &serde_json::Value| cell(&v.as_str().map_or_else(|| v.to_string(), str::to_owned));
-    let mut out = format!("reachable: yes ({:.1} ms)\n", d["latency_ms"].as_f64().unwrap_or_default());
+    let mut out = format!(
+        "reachable: yes ({:.1} ms)\n",
+        d["latency_ms"].as_f64().unwrap_or_default()
+    );
     let srv = &d["server"];
-    out += &format!("server: {} {} (proto {}, {})\n", s(&srv["name"]), s(&srv["version"]), s(&srv["proto"]), s(&srv["mode"]));
+    out += &format!(
+        "server: {} {} (proto {}, {})\n",
+        s(&srv["name"]),
+        s(&srv["version"]),
+        s(&srv["proto"]),
+        s(&srv["mode"])
+    );
     out += &match d["auth"]["user"].as_str() {
         Some(u) => format!("auth: signed in as {}\n", cell(u)),
         None => "auth: anonymous\n".to_owned(),
     };
     out += &match (d["stats"]["status"].as_str(), d["stats"]["reason"].as_str()) {
         (Some("available"), _) => "stats: available\n".to_owned(),
-        (_, Some("permission_denied")) => "stats: unavailable (permission denied for this login)\n".to_owned(),
-        (_, Some("invalid_response")) => "stats: unavailable (the server's answer is not the figures)\n".to_owned(),
+        (_, Some("permission_denied")) => {
+            "stats: unavailable (permission denied for this login)\n".to_owned()
+        }
+        (_, Some("invalid_response")) => {
+            "stats: unavailable (the server's answer is not the figures)\n".to_owned()
+        }
         (_, r) => format!("stats: unavailable ({})\n", cell(r.unwrap_or("error"))),
     };
     out
@@ -138,7 +174,11 @@ pub fn watch(
     let addr = e.addr.value.clone();
     let mut session: Option<Session> = None;
     let (mut seq, mut up) = (0u64, 0u64);
-    let io = |e: std::io::Error| CliError { code: ErrorCode::Operational, message: format!("cannot write the output: {e}"), write_outcome: None };
+    let io = |e: std::io::Error| CliError {
+        code: ErrorCode::Operational,
+        message: format!("cannot write the output: {e}"),
+        write_outcome: None,
+    };
     let end = loop {
         if stop.load(Ordering::SeqCst) {
             break WatchEnd::Interrupted;
@@ -149,7 +189,9 @@ pub fn watch(
         let started = Instant::now();
         let at = crate::output::rfc3339(std::time::SystemTime::now());
         let taken = match session.as_mut() {
-            Some(s) => s.set_deadline(target.timeout).and_then(|()| sample(s, login)),
+            Some(s) => s
+                .set_deadline(target.timeout)
+                .and_then(|()| sample(s, login)),
             None => Session::open(&target, login).and_then(|mut s| {
                 let d = sample(&mut s, login);
                 session = Some(s);
@@ -168,7 +210,10 @@ pub fn watch(
             }
         };
         let line = if json {
-            format!("{}\n", serde_json::json!({"type": "sample", "schema_version": 1, "command": "status", "seq": seq, "time": at, "target": addr, "data": data}))
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "sample", "schema_version": 1, "command": "status", "seq": seq, "time": at, "target": addr, "data": data})
+            )
         } else {
             sample_line(&at, &data)
         };
@@ -186,9 +231,16 @@ pub fn watch(
         }
     };
     if end != WatchEnd::ReaderGone {
-        let ended = if end == WatchEnd::Count { "count" } else { "interrupted" };
+        let ended = if end == WatchEnd::Count {
+            "count"
+        } else {
+            "interrupted"
+        };
         let summary = if json {
-            format!("{}\n", serde_json::json!({"type": "summary", "schema_version": 1, "command": "status", "samples": seq, "reachable": up, "unreachable": seq - up, "ended": ended}))
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "summary", "schema_version": 1, "command": "status", "samples": seq, "reachable": up, "unreachable": seq - up, "ended": ended})
+            )
         } else {
             format!("{seq} samples, {up} reachable, ended: {ended}\n")
         };
@@ -204,8 +256,14 @@ fn sample_line(at: &str, d: &serde_json::Value) -> String {
             (Some("available"), _) => "available".to_owned(),
             (_, r) => format!("unavailable ({})", cell(r.unwrap_or("error"))),
         };
-        format!("{at} reachable {:.1} ms, stats {stats}\n", d["latency_ms"].as_f64().unwrap_or_default())
+        format!(
+            "{at} reachable {:.1} ms, stats {stats}\n",
+            d["latency_ms"].as_f64().unwrap_or_default()
+        )
     } else {
-        format!("{at} unreachable: {}\n", cell(d["error"]["message"].as_str().unwrap_or("")))
+        format!(
+            "{at} unreachable: {}\n",
+            cell(d["error"]["message"].as_str().unwrap_or(""))
+        )
     }
 }

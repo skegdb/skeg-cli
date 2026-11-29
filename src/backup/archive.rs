@@ -155,7 +155,11 @@ pub fn verify<R: Read>(reader: R, limits: &Limits) -> Result<VerifiedManifest, B
 /// # Errors
 ///
 /// As [`verify`], or the sink's error as [`BackupError::Io`].
-pub fn extract<R: Read>(reader: R, limits: &Limits, sink: &mut dyn Sink) -> Result<VerifiedManifest, BackupError> {
+pub fn extract<R: Read>(
+    reader: R,
+    limits: &Limits,
+    sink: &mut dyn Sink,
+) -> Result<VerifiedManifest, BackupError> {
     let flags = Rc::new(Flags::default());
     let input = Input {
         inner: reader,

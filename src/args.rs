@@ -155,8 +155,14 @@ pub enum Command {
     Help(&'static str),
     Version,
     Build(BuildArgs),
-    Inspect { dir: PathBuf, server: ServerSpec },
-    Stats { addr: String, login: Option<StatsLogin> },
+    Inspect {
+        dir: PathBuf,
+        server: ServerSpec,
+    },
+    Stats {
+        addr: String,
+        login: Option<StatsLogin>,
+    },
     Auth(AuthCommand),
     Backup(BackupCommand),
 }
@@ -274,7 +280,11 @@ fn parse_build(args: &[String]) -> Result<Command, String> {
             "--name" => name.clone_from(value),
             "--kind" => opts.kind = Some(value.clone()),
             "--l" => opts.l = Some(parse_u32(value, flag)?),
-            "--server" => opts.server = ServerSpec { bin: PathBuf::from(value) },
+            "--server" => {
+                opts.server = ServerSpec {
+                    bin: PathBuf::from(value),
+                }
+            }
             "--r" => return Err("'--r' is gone: the server sets the graph degree".to_owned()),
             other => return Err(format!("unknown flag '{other}'\n\n{BUILD_USAGE}")),
         }
@@ -296,11 +306,25 @@ fn parse_build(args: &[String]) -> Result<Command, String> {
 
 /// `inspect <DATA-DIR> [--server PATH]`.
 fn parse_inspect(args: &[String]) -> Result<Command, String> {
-    let Some((dir, mut f)) = operand_then_flags(args, INSPECT_USAGE, "'inspect' requires <DATA-DIR>", &["--server"], &[])? else {
+    let Some((dir, mut f)) = operand_then_flags(
+        args,
+        INSPECT_USAGE,
+        "'inspect' requires <DATA-DIR>",
+        &["--server"],
+        &[],
+    )?
+    else {
         return Ok(Command::Help(INSPECT_USAGE));
     };
-    let server = f.take("--server").map_or_else(ServerSpec::default, |bin| ServerSpec { bin: PathBuf::from(bin) });
-    Ok(Command::Inspect { dir: PathBuf::from(dir), server })
+    let server = f
+        .take("--server")
+        .map_or_else(ServerSpec::default, |bin| ServerSpec {
+            bin: PathBuf::from(bin),
+        });
+    Ok(Command::Inspect {
+        dir: PathBuf::from(dir),
+        server,
+    })
 }
 
 /// `stats <HOST:PORT> [--user USER (--password-file FILE | --password-stdin)]`.
@@ -316,7 +340,10 @@ fn parse_stats(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Resul
         return Ok(Command::Help(STATS_USAGE));
     };
     let login = match f.take("--user") {
-        Some(user) => Some(StatsLogin { user, password: f.password("stats", env)? }),
+        Some(user) => Some(StatsLogin {
+            user,
+            password: f.password("stats", env)?,
+        }),
         None if f.switch("--password-stdin") || f.take("--password-file").is_some() => {
             return Err("a password needs --user".to_owned());
         }
@@ -327,39 +354,83 @@ fn parse_stats(args: &[String], env: &dyn Fn(&str) -> Option<OsString>) -> Resul
 
 fn parse_backup(args: &[String]) -> Result<Command, String> {
     use crate::backup::ops::{AuthChoice, CreateOptions, RestoreOptions};
-    let server = |f: &mut Flags| f.take("--server").map_or_else(ServerSpec::default, |b| ServerSpec { bin: PathBuf::from(b) });
+    let server = |f: &mut Flags| {
+        f.take("--server")
+            .map_or_else(ServerSpec::default, |b| ServerSpec {
+                bin: PathBuf::from(b),
+            })
+    };
     let sub = args.get(1).map(String::as_str);
     let rest: Vec<String> = args[1..].to_vec();
     let cmd = match sub {
         None | Some("-h" | "--help") => return Ok(Command::Help(BACKUP_USAGE)),
         Some("create") => {
-            let Some(mut f) = Flags::parse(args, 2, &["--data-dir", "--output", "--auth-store", "--server"], &["--without-auth"])? else {
+            let Some(mut f) = Flags::parse(
+                args,
+                2,
+                &["--data-dir", "--output", "--auth-store", "--server"],
+                &["--without-auth"],
+            )?
+            else {
                 return Ok(Command::Help(BACKUP_USAGE));
             };
-            let mut req = |flag: &str| f.take(flag).map(PathBuf::from).ok_or_else(|| format!("'backup create' requires {flag}"));
-            let (data_dir, output) = (req("--data-dir")?, req("--output")?);
-            let auth = match (f.take("--auth-store"), f.switch("--without-auth")) {
-                (Some(a), false) => AuthChoice::Store(PathBuf::from(a)),
-                (None, true) => AuthChoice::Without,
-                _ => return Err("'backup create' requires exactly one of --auth-store or --without-auth".to_owned()),
+            let mut req = |flag: &str| {
+                f.take(flag)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| format!("'backup create' requires {flag}"))
             };
-            BackupCommand::Create(CreateOptions { data_dir, output, auth, server: server(&mut f) })
+            let (data_dir, output) = (req("--data-dir")?, req("--output")?);
+            let auth =
+                match (f.take("--auth-store"), f.switch("--without-auth")) {
+                    (Some(a), false) => AuthChoice::Store(PathBuf::from(a)),
+                    (None, true) => AuthChoice::Without,
+                    _ => return Err(
+                        "'backup create' requires exactly one of --auth-store or --without-auth"
+                            .to_owned(),
+                    ),
+                };
+            BackupCommand::Create(CreateOptions {
+                data_dir,
+                output,
+                auth,
+                server: server(&mut f),
+            })
         }
         Some("verify") => {
-            let Some((file, _)) = operand_then_flags(&rest, BACKUP_USAGE, "'backup verify' requires <FILE>", &[], &[])? else {
+            let Some((file, _)) = operand_then_flags(
+                &rest,
+                BACKUP_USAGE,
+                "'backup verify' requires <FILE>",
+                &[],
+                &[],
+            )?
+            else {
                 return Ok(Command::Help(BACKUP_USAGE));
             };
             BackupCommand::Verify(PathBuf::from(file))
         }
         Some("restore") => {
-            let Some((file, mut f)) =
-                operand_then_flags(&rest, BACKUP_USAGE, "'backup restore' requires <FILE>", &["--data-dir", "--auth-store", "--server"], &[])?
+            let Some((file, mut f)) = operand_then_flags(
+                &rest,
+                BACKUP_USAGE,
+                "'backup restore' requires <FILE>",
+                &["--data-dir", "--auth-store", "--server"],
+                &[],
+            )?
             else {
                 return Ok(Command::Help(BACKUP_USAGE));
             };
-            let data_dir = f.take("--data-dir").map(PathBuf::from).ok_or("'backup restore' requires --data-dir")?;
+            let data_dir = f
+                .take("--data-dir")
+                .map(PathBuf::from)
+                .ok_or("'backup restore' requires --data-dir")?;
             let auth_store = f.take("--auth-store").map(PathBuf::from);
-            BackupCommand::Restore(RestoreOptions { bundle: PathBuf::from(file), data_dir, auth_store, server: server(&mut f) })
+            BackupCommand::Restore(RestoreOptions {
+                bundle: PathBuf::from(file),
+                data_dir,
+                auth_store,
+                server: server(&mut f),
+            })
         }
         Some(_) => return Err(format!("unknown backup command\n\n{BACKUP_USAGE}")),
     };
@@ -695,7 +766,10 @@ pub fn parse_client(args: &[String], usage: &str) -> Result<Option<ClientArgs>, 
             "--json" => c.json = true,
             "--no-input" => c.no_input = true,
             _ => {
-                let value = rest.next().ok_or_else(|| format!("missing value for '{a}'"))?.to_owned();
+                let value = rest
+                    .next()
+                    .ok_or_else(|| format!("missing value for '{a}'"))?
+                    .to_owned();
                 match a {
                     "--client-config" => c.client_config = Some(PathBuf::from(value)),
                     "--profile" => c.flags.profile = Some(value),
@@ -722,21 +796,38 @@ pub fn parse_profile(args: &[String]) -> Result<Option<ProfileCommand>, String> 
         None | Some("-h" | "--help") => return Ok(None),
         Some(v) => v,
     };
-    let Some(c) = parse_client(&args[1..], PROFILE_USAGE)? else { return Ok(None) };
+    let Some(c) = parse_client(&args[1..], PROFILE_USAGE)? else {
+        return Ok(None);
+    };
     if c.operands.len() > 1 {
         return Err(format!("one profile name only\n\n{PROFILE_USAGE}"));
     }
-    let (name, flags, client_config, json) = (c.operands.into_iter().next(), c.flags, c.client_config, c.json);
-    let named = |name: Option<String>| name.ok_or_else(|| format!("'profile {verb}' requires NAME"));
+    let (name, flags, client_config, json) = (
+        c.operands.into_iter().next(),
+        c.flags,
+        c.client_config,
+        c.json,
+    );
+    let named =
+        |name: Option<String>| name.ok_or_else(|| format!("'profile {verb}' requires NAME"));
     let action = match verb {
         "add" => ProfileAction::Add(named(name)?),
         "list" => ProfileAction::List,
         "show" => ProfileAction::Show(name),
         "use" => ProfileAction::Use(named(name)?),
         "remove" => ProfileAction::Remove(named(name)?),
-        other => return Err(format!("unknown profile command '{other}'\n\n{PROFILE_USAGE}")),
+        other => {
+            return Err(format!(
+                "unknown profile command '{other}'\n\n{PROFILE_USAGE}"
+            ));
+        }
     };
-    Ok(Some(ProfileCommand { action, flags, client_config, json }))
+    Ok(Some(ProfileCommand {
+        action,
+        flags,
+        client_config,
+        json,
+    }))
 }
 
 pub const STATUS_USAGE: &str = "skeg-cli status - whether a server answers, and to whom
@@ -782,8 +873,15 @@ pub fn take_watch(args: &[String]) -> Result<(Option<Watch>, Vec<String>), Strin
             if slot.is_some() {
                 return Err(format!("'{a}' is given twice"));
             }
-            let v = it.next().ok_or_else(|| format!("missing value for '{a}'"))?;
-            *slot = Some(v.parse::<u64>().ok().filter(|n| (1..=max).contains(n)).ok_or_else(|| format!("{a} {v:?} is not 1-{max}"))?);
+            let v = it
+                .next()
+                .ok_or_else(|| format!("missing value for '{a}'"))?;
+            *slot = Some(
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|n| (1..=max).contains(n))
+                    .ok_or_else(|| format!("{a} {v:?} is not 1-{max}"))?,
+            );
             Ok(())
         };
         match a.as_str() {
@@ -797,7 +895,10 @@ pub fn take_watch(args: &[String]) -> Result<(Option<Watch>, Vec<String>), Strin
     if !watch && (interval.is_some() || count.is_some()) {
         return Err("--interval and --count go with --watch".to_owned());
     }
-    let w = watch.then(|| Watch { interval: std::time::Duration::from_millis(interval.unwrap_or(1000)), count });
+    let w = watch.then(|| Watch {
+        interval: std::time::Duration::from_millis(interval.unwrap_or(1000)),
+        count,
+    });
     Ok((w, rest))
 }
 
@@ -831,7 +932,11 @@ pub fn take_doctor(args: &[String]) -> Result<(bool, Option<PathBuf>, Vec<String
             "--local" if local => return Err("'--local' is given twice".to_owned()),
             "--local" => local = true,
             "--output" if output.is_some() => return Err("'--output' is given twice".to_owned()),
-            "--output" => output = Some(PathBuf::from(it.next().ok_or("missing value for '--output'")?)),
+            "--output" => {
+                output = Some(PathBuf::from(
+                    it.next().ok_or("missing value for '--output'")?,
+                ))
+            }
             _ => rest.push(a.clone()),
         }
     }
@@ -896,7 +1001,11 @@ pub fn take_index_write(args: &[String]) -> Result<(IndexWrite, Vec<String>), St
             "--persistence" => &mut w.persistence,
             "--l" => &mut w.l,
             "--if-not-exists" | "--yes" => {
-                let flag = if a == "--yes" { &mut w.yes } else { &mut w.if_not_exists };
+                let flag = if a == "--yes" {
+                    &mut w.yes
+                } else {
+                    &mut w.if_not_exists
+                };
                 if std::mem::replace(flag, true) {
                     return Err(format!("'{a}' is given twice"));
                 }
@@ -910,7 +1019,11 @@ pub fn take_index_write(args: &[String]) -> Result<(IndexWrite, Vec<String>), St
         if slot.is_some() {
             return Err(format!("'{a}' is given twice"));
         }
-        *slot = Some(it.next().ok_or_else(|| format!("missing value for '{a}'"))?.clone());
+        *slot = Some(
+            it.next()
+                .ok_or_else(|| format!("missing value for '{a}'"))?
+                .clone(),
+        );
     }
     Ok((w, rest))
 }
@@ -956,7 +1069,8 @@ this login; 6 when its answer was lost or unreadable (not sent again); 1 for a
 refusal before anything was applied; 2 for a usage error.
 ";
 
-pub const MAINTENANCE_USAGE: &str = "skeg-cli maintenance - an index's health, and the maintenance jobs
+pub const MAINTENANCE_USAGE: &str =
+    "skeg-cli maintenance - an index's health, and the maintenance jobs
 
 USAGE:
     skeg-cli maintenance status INDEX [--check] [--json] [connection flags]

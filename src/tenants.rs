@@ -20,12 +20,21 @@ fn judge_error(e: &str) -> Ack {
     if crate::reply_error::refused_before_write(e) {
         return Ack::Rejected(e.to_owned());
     }
-    Ack::Partial(format!("{e}; part of it may be applied: run it again to finish (it is repeatable)"))
+    Ack::Partial(format!(
+        "{e}; part of it may be applied: run it again to finish (it is repeatable)"
+    ))
 }
 
 fn counts(n: usize) -> impl Fn(&Frame) -> Ack {
     move |f| match f {
-        Frame::Array(items) if items.len() == n && items.iter().all(|i| matches!(i, Frame::Integer(v) if *v >= 0)) => Ack::Confirmed,
+        Frame::Array(items)
+            if items.len() == n
+                && items
+                    .iter()
+                    .all(|i| matches!(i, Frame::Integer(v) if *v >= 0)) =>
+        {
+            Ack::Confirmed
+        }
         Frame::Error(e) => judge_error(e),
         _ => Ack::Unrelated,
     }
@@ -33,7 +42,16 @@ fn counts(n: usize) -> impl Fn(&Frame) -> Ack {
 
 fn figures(f: &Frame) -> Vec<u64> {
     match f {
-        Frame::Array(items) => items.iter().filter_map(|i| if let Frame::Integer(v) = i { u64::try_from(*v).ok() } else { None }).collect(),
+        Frame::Array(items) => items
+            .iter()
+            .filter_map(|i| {
+                if let Frame::Integer(v) = i {
+                    u64::try_from(*v).ok()
+                } else {
+                    None
+                }
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -45,11 +63,22 @@ fn figures(f: &Frame) -> Vec<u64> {
 /// A refusal (rejected; denied for authority), a stop part way (partial, run
 /// it again), an answer lost or unreadable (unknown, not resent).
 pub fn run(s: &mut Session, delete: bool, tenant: &str) -> Result<Value, CliError> {
-    let (name, n): (&[u8], usize) = if delete { (b"SKEG.TENANT.DELETE", 3) } else { (b"SKEG.TENANT.ERASE", 2) };
-    let (frame, _) = s.mutate(&[name, tenant.as_bytes()], &counts(n)).map_err(|e| match e.write_outcome {
-        Some(crate::error::WriteOutcome::Rejected) if crate::status::refused(&e.message) => CliError { code: ErrorCode::Denied, ..e },
-        _ => e,
-    })?;
+    let (name, n): (&[u8], usize) = if delete {
+        (b"SKEG.TENANT.DELETE", 3)
+    } else {
+        (b"SKEG.TENANT.ERASE", 2)
+    };
+    let (frame, _) = s
+        .mutate(&[name, tenant.as_bytes()], &counts(n))
+        .map_err(|e| match e.write_outcome {
+            Some(crate::error::WriteOutcome::Rejected) if crate::status::refused(&e.message) => {
+                CliError {
+                    code: ErrorCode::Denied,
+                    ..e
+                }
+            }
+            _ => e,
+        })?;
     let f = figures(&frame);
     let mut data = json!({"tenant": tenant, "vindex_shard_drops": f[0], "keys_erased": f[1]});
     if delete {
@@ -65,12 +94,16 @@ pub fn question(delete: bool, tenant: &str, target: &str, profile: &str) -> Stri
     if delete {
         format!(
             "delete tenant {} on {} (profile {})? Its logins are revoked, its running commands drained (up to 30 s), its data erased; it can be run again to finish.",
-            cell(tenant), cell(target), cell(profile)
+            cell(tenant),
+            cell(target),
+            cell(profile)
         )
     } else {
         format!(
             "erase the data of tenant {} on {} (profile {})? Its indexes and keys are removed; its logins stay and are not revoked, so a writer may add data again.",
-            cell(tenant), cell(target), cell(profile)
+            cell(tenant),
+            cell(target),
+            cell(profile)
         )
     }
 }
@@ -80,7 +113,11 @@ pub fn question(delete: bool, tenant: &str, target: &str, profile: &str) -> Stri
 pub fn render(delete: bool, d: &Value) -> String {
     let mut t = format!(
         "{} tenant {}\nindex instances dropped across shards: {}\nkeys erased: {}\n",
-        if delete { "deleted" } else { "erased the data of" },
+        if delete {
+            "deleted"
+        } else {
+            "erased the data of"
+        },
         crate::output::cell(d["tenant"].as_str().unwrap_or("")),
         d["vindex_shard_drops"],
         d["keys_erased"]

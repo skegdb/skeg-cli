@@ -37,7 +37,9 @@ fn peer() -> (String, Arc<Mutex<Vec<String>>>) {
                         Ok(n) => buf.extend_from_slice(&b[..n]),
                     }
                 };
-                let skeg_resp3::Frame::Array(a) = frame else { break };
+                let skeg_resp3::Frame::Array(a) = frame else {
+                    break;
+                };
                 let name = skeg_cli::resp::text(&a[0]);
                 s2.lock().unwrap().push(name.clone());
                 let reply: &[u8] = if name == "HELLO" { HELLO } else { b"+OK\r\n" };
@@ -56,7 +58,18 @@ fn peer() -> (String, Arc<Mutex<Vec<String>>>) {
 fn on_pty(args: &[&str]) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
     let (mut m, mut s) = (0, 0);
     // SAFETY: openpty writes two new descriptors; the other arguments may be null.
-    assert_eq!(unsafe { libc::openpty(&raw mut m, &raw mut s, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &raw mut m,
+                &raw mut s,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
     // SAFETY: both descriptors are new and owned here.
     let (master, slave) = unsafe { (File::from_raw_fd(m), File::from_raw_fd(s)) };
     let mut c = Command::new(env!("CARGO_BIN_EXE_skeg-cli"));
@@ -66,7 +79,9 @@ fn on_pty(args: &[&str]) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
             c.env_remove(k);
         }
     }
-    c.stdin(Stdio::from(slave.try_clone().unwrap())).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // SAFETY: setsid and the TIOCSCTTY ioctl on fd 0 are async-signal-safe and
     // touch no memory of the parent.
     unsafe {
@@ -96,7 +111,11 @@ fn on_pty(args: &[&str]) -> (Child, File, Arc<Mutex<Vec<u8>>>) {
 fn wait_for(shown: &Mutex<Vec<u8>>, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !String::from_utf8_lossy(&shown.lock().unwrap()).contains(text) {
-        assert!(Instant::now() < deadline, "never shown: {text:?}; shown {:?}", String::from_utf8_lossy(&shown.lock().unwrap()));
+        assert!(
+            Instant::now() < deadline,
+            "never shown: {text:?}; shown {:?}",
+            String::from_utf8_lossy(&shown.lock().unwrap())
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -124,7 +143,11 @@ fn client_config(dir: &std::path::Path, addr: &str) -> String {
 
 #[test]
 fn a_no_an_end_of_input_or_ctrl_c_sends_nothing() {
-    for (what, keys) in [("no", &b"n\n"[..]), ("end of input", b"\x04"), ("ctrl-c", b"\x03")] {
+    for (what, keys) in [
+        ("no", &b"n\n"[..]),
+        ("end of input", b"\x04"),
+        ("ctrl-c", b"\x03"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (addr, sent) = peer();
         let cfg = client_config(dir.path(), &addr);
@@ -134,7 +157,14 @@ fn a_no_an_end_of_input_or_ctrl_c_sends_nothing() {
         let status = ended(child);
         assert!(!status.success(), "{what}: the drop went on");
         std::thread::sleep(Duration::from_millis(200));
-        assert!(!sent.lock().unwrap().contains(&"SKEG.VINDEX.DROP".to_owned()), "{what}: a DROP was sent: {:?}", sent.lock().unwrap());
+        assert!(
+            !sent
+                .lock()
+                .unwrap()
+                .contains(&"SKEG.VINDEX.DROP".to_owned()),
+            "{what}: a DROP was sent: {:?}",
+            sent.lock().unwrap()
+        );
     }
 }
 
@@ -146,8 +176,15 @@ fn no_input_asks_nothing_and_connects_nowhere() {
     let (child, _master, shown) = on_pty(&["idx", "--no-input", "--client-config", &cfg]);
     let status = ended(child);
     assert_eq!(status.code(), Some(2));
-    assert!(!String::from_utf8_lossy(&shown.lock().unwrap()).contains("[y/N]"), "--no-input asked");
-    assert!(sent.lock().unwrap().is_empty(), "--no-input connected: {:?}", sent.lock().unwrap());
+    assert!(
+        !String::from_utf8_lossy(&shown.lock().unwrap()).contains("[y/N]"),
+        "--no-input asked"
+    );
+    assert!(
+        sent.lock().unwrap().is_empty(),
+        "--no-input connected: {:?}",
+        sent.lock().unwrap()
+    );
 }
 
 /// The question names the profile's target; the profiles file then points it
@@ -165,7 +202,17 @@ fn the_drop_goes_to_the_target_the_question_named() {
     let status = ended(child);
     assert!(status.success(), "the confirmed drop failed");
     std::thread::sleep(Duration::from_millis(200));
-    assert!(at_asked.lock().unwrap().contains(&"SKEG.VINDEX.DROP".to_owned()), "the drop missed the target the question named");
-    assert!(at_other.lock().unwrap().is_empty(), "the drop reached a target the question did not name: {:?}", at_other.lock().unwrap());
+    assert!(
+        at_asked
+            .lock()
+            .unwrap()
+            .contains(&"SKEG.VINDEX.DROP".to_owned()),
+        "the drop missed the target the question named"
+    );
+    assert!(
+        at_other.lock().unwrap().is_empty(),
+        "the drop reached a target the question did not name: {:?}",
+        at_other.lock().unwrap()
+    );
     let _ = master.as_raw_fd();
 }

@@ -24,7 +24,12 @@ impl Conn {
     pub fn open(addr: &str, timeout: Duration) -> io::Result<Self> {
         let addrs: Vec<SocketAddr> = addr
             .to_socket_addrs()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("bad address {addr:?}: {e}")))?
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("bad address {addr:?}: {e}"),
+                )
+            })?
             .collect();
         let mut last = io::Error::new(io::ErrorKind::InvalidInput, format!("bad address {addr:?}"));
         for a in addrs {
@@ -33,7 +38,10 @@ impl Conn {
                     sock.set_read_timeout(Some(timeout))?;
                     sock.set_write_timeout(Some(timeout))?;
                     sock.set_nodelay(true)?;
-                    return Ok(Self { sock, buf: BytesMut::new() });
+                    return Ok(Self {
+                        sock,
+                        buf: BytesMut::new(),
+                    });
                 }
                 Err(e) => last = e,
             }
@@ -48,7 +56,11 @@ impl Conn {
     ///
     /// The socket fails, the server closes it, or the reply does not parse.
     pub fn call<A: AsRef<[u8]>>(&mut self, args: &[A]) -> io::Result<Frame> {
-        let req = Frame::Array(args.iter().map(|a| Frame::Bulk(a.as_ref().to_vec().into())).collect());
+        let req = Frame::Array(
+            args.iter()
+                .map(|a| Frame::Bulk(a.as_ref().to_vec().into()))
+                .collect(),
+        );
         let mut out = BytesMut::new();
         encode_frame(&req, ProtoVersion::Resp3, &mut out);
         self.sock.write_all(&out)?;
@@ -69,7 +81,12 @@ impl Conn {
                     }
                     self.buf.extend_from_slice(&tmp[..n]);
                 }
-                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("bad reply: {e}"))),
+                Err(e) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("bad reply: {e}"),
+                    ));
+                }
             }
         }
     }
@@ -83,7 +100,9 @@ impl Conn {
     pub fn ok<A: AsRef<[u8]>>(&mut self, what: &str, args: &[A]) -> io::Result<Frame> {
         match self.call(args)? {
             Frame::Error(e) => Err(io::Error::other(format!("{what}: {e}"))),
-            Frame::BlobError { code, message } => Err(io::Error::other(format!("{what}: {code} {message}"))),
+            Frame::BlobError { code, message } => {
+                Err(io::Error::other(format!("{what}: {code} {message}")))
+            }
             f => Ok(f),
         }
     }

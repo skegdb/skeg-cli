@@ -24,7 +24,9 @@ impl Limit {
     pub fn parse_arg(s: &str) -> Result<Self, String> {
         match s {
             "unlimited" => Ok(Limit::Unlimited),
-            _ => s.parse::<u64>().map(Limit::At).map_err(|_| format!("{s:?} is not a whole number up to 18446744073709551615, or unlimited")),
+            _ => s.parse::<u64>().map(Limit::At).map_err(|_| {
+                format!("{s:?} is not a whole number up to 18446744073709551615, or unlimited")
+            }),
         }
     }
 
@@ -46,18 +48,31 @@ impl Limit {
 }
 
 fn invalid(why: impl std::fmt::Display) -> CliError {
-    CliError { code: ErrorCode::Operational, message: format!("SKEG.QUOTA.GET: the server's answer cannot be read: {why}"), write_outcome: None }
+    CliError {
+        code: ErrorCode::Operational,
+        message: format!("SKEG.QUOTA.GET: the server's answer cannot be read: {why}"),
+        write_outcome: None,
+    }
 }
 
 /// QUOTA.GET's answer: exactly two bulks, each `*` or a u64.
 fn limits(f: &Frame) -> Result<(Limit, Limit), CliError> {
-    let Frame::Array(items) = f else { return Err(invalid("not an array")) };
-    let [a, b] = items.as_slice() else { return Err(invalid(format!("{} values, not 2", items.len()))) };
+    let Frame::Array(items) = f else {
+        return Err(invalid("not an array"));
+    };
+    let [a, b] = items.as_slice() else {
+        return Err(invalid(format!("{} values, not 2", items.len())));
+    };
     let one = |f: &Frame| -> Result<Limit, CliError> {
-        let Frame::Bulk(b) = f else { return Err(invalid("a limit that is not text")) };
+        let Frame::Bulk(b) = f else {
+            return Err(invalid("a limit that is not text"));
+        };
         match std::str::from_utf8(b).map_err(|_| invalid("a limit that is not UTF-8"))? {
             "*" => Ok(Limit::Unlimited),
-            s => s.parse::<u64>().map(Limit::At).map_err(|_| invalid(format!("{:?} is not a limit", crate::output::cell(s)))),
+            s => s
+                .parse::<u64>()
+                .map(Limit::At)
+                .map_err(|_| invalid(format!("{:?} is not a limit", crate::output::cell(s)))),
         }
     };
     Ok((one(a)?, one(b)?))
@@ -94,15 +109,42 @@ pub struct Set {
 ///
 /// The set refused (rejected; denied for authority), its outcome unknown
 /// (exit 6, not resent), the session failing.
-pub fn set(s: &mut Session, tenant: &str, max_vectors: Limit, max_disk_bytes: Limit) -> Result<Set, CliError> {
+pub fn set(
+    s: &mut Session,
+    tenant: &str,
+    max_vectors: Limit,
+    max_disk_bytes: Limit,
+) -> Result<Set, CliError> {
     let (v, d) = (max_vectors.wire(), max_disk_bytes.wire());
-    let durable = match s.mutate(&[b"SKEG.QUOTA.SET".as_slice(), tenant.as_bytes(), v.as_bytes(), d.as_bytes()], &crate::session::ack_ok) {
+    let durable = match s.mutate(
+        &[
+            b"SKEG.QUOTA.SET".as_slice(),
+            tenant.as_bytes(),
+            v.as_bytes(),
+            d.as_bytes(),
+        ],
+        &crate::session::ack_ok,
+    ) {
         Ok(_) => true,
-        Err(e) if e.code == ErrorCode::Partial && e.write_outcome == Some(WriteOutcome::Confirmed) => false,
+        Err(e)
+            if e.code == ErrorCode::Partial && e.write_outcome == Some(WriteOutcome::Confirmed) =>
+        {
+            false
+        }
         Err(e) if e.write_outcome == Some(WriteOutcome::Rejected) => {
-            return Err(CliError { code: if crate::status::refused(&e.message) { ErrorCode::Denied } else { ErrorCode::Operational }, ..e });
+            return Err(CliError {
+                code: if crate::status::refused(&e.message) {
+                    ErrorCode::Denied
+                } else {
+                    ErrorCode::Operational
+                },
+                ..e
+            });
         }
         Err(e) => return Err(e),
     };
-    Ok(Set { durable, observed: show(s, tenant) })
+    Ok(Set {
+        durable,
+        observed: show(s, tenant),
+    })
 }

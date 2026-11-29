@@ -23,8 +23,16 @@ fn sessions() -> Vec<(&'static str, Vec<&'static str>, &'static [u8])> {
         ("typo", vec!["biuld"], b""),
         ("unknown-flag", vec!["build", "--frob", "x"], b""),
         ("missing-value", vec!["build", "--input"], b""),
-        ("stdin-empty-password", vec!["stats", "127.0.0.1:1", "--user", "u", "--password-stdin"], b""),
-        ("backup-verify-missing", vec!["backup", "verify", "/nonexistent/skeg-golden/x.skegbak"], b""),
+        (
+            "stdin-empty-password",
+            vec!["stats", "127.0.0.1:1", "--user", "u", "--password-stdin"],
+            b"",
+        ),
+        (
+            "backup-verify-missing",
+            vec!["backup", "verify", "/nonexistent/skeg-golden/x.skegbak"],
+            b"",
+        ),
     ]
 }
 
@@ -55,13 +63,28 @@ fn golden(name: &str, part: &str, got: &[u8]) {
         return;
     }
     let want = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert_eq!(String::from_utf8_lossy(got), String::from_utf8_lossy(&want), "{name}: {part} differs from {}", path.display());
+    assert_eq!(
+        String::from_utf8_lossy(got),
+        String::from_utf8_lossy(&want),
+        "{name}: {part} differs from {}",
+        path.display()
+    );
 }
 
 fn check(name: &str, o: &Output) {
     golden(name, "stdout", &o.stdout);
     golden(name, "stderr", &o.stderr);
-    golden(name, "code", format!("{}\n", o.status.code().map_or("signal".to_owned(), |c| c.to_string())).as_bytes());
+    golden(
+        name,
+        "code",
+        format!(
+            "{}\n",
+            o.status
+                .code()
+                .map_or("signal".to_owned(), |c| c.to_string())
+        )
+        .as_bytes(),
+    );
 }
 
 #[test]
@@ -78,21 +101,50 @@ fn a_store_s_logins_list_as_their_golden_json() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("auth.kdb");
     let pw = dir.path().join("pw");
-    std::fs::write(&pw, format!("{:x}", std::process::id() as u64 * 0x9e37_79b9)).unwrap();
+    std::fs::write(
+        &pw,
+        format!("{:x}", std::process::id() as u64 * 0x9e37_79b9),
+    )
+    .unwrap();
     std::fs::set_permissions(&pw, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     let (s, p) = (store.to_str().unwrap(), pw.to_str().unwrap());
-    let cheap = ["--argon2-memory-kib", "8", "--argon2-iterations", "1", "--argon2-parallelism", "1"];
-    let mut init = vec!["auth", "init", "--store", s, "--admin-user", "root", "--admin-tenant", "ops", "--password-file", p];
+    let cheap = [
+        "--argon2-memory-kib",
+        "8",
+        "--argon2-iterations",
+        "1",
+        "--argon2-parallelism",
+        "1",
+    ];
+    let mut init = vec![
+        "auth",
+        "init",
+        "--store",
+        s,
+        "--admin-user",
+        "root",
+        "--admin-tenant",
+        "ops",
+        "--password-file",
+        p,
+    ];
     init.extend(cheap);
     assert!(run(&init, b"").status.success());
-    check("auth-list-json", &run(&["auth", "user", "list", "--store", s, "--json"], b""));
+    check(
+        "auth-list-json",
+        &run(&["auth", "user", "list", "--store", s, "--json"], b""),
+    );
 }
 
 /// The parser keeps the last of a repeated flag on the legacy commands: a
 /// contract of theirs, kept, not a usage error.
 #[test]
 fn a_repeated_legacy_flag_keeps_its_last_value() {
-    let args: Vec<String> = ["build", "--input", "a", "--output", "b", "--name", "x", "--name", "y"].map(str::to_owned).to_vec();
+    let args: Vec<String> = [
+        "build", "--input", "a", "--output", "b", "--name", "x", "--name", "y",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     match skeg_cli::args::parse(&args, &|_| None) {
         Ok(skeg_cli::args::Command::Build(b)) => assert_eq!(b.name, "y"),
         other => panic!("{:?}", other.err()),
@@ -117,8 +169,17 @@ fn a_closed_reader_ends_a_read_quietly() {
         .stderr(Stdio::piped())
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
-    assert!(o.stderr.is_empty(), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        o.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 /// The same through a real pipeline, whose reader may or may not have gone

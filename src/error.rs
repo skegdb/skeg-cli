@@ -59,8 +59,16 @@ impl CliError {
             io::ErrorKind::Interrupted => ErrorCode::Interrupted,
             _ => ErrorCode::Operational,
         };
-        let code = if write_outcome == Some(WriteOutcome::Unknown) { ErrorCode::WriteUnknown } else { code };
-        Self { code, message: e.to_string(), write_outcome }
+        let code = if write_outcome == Some(WriteOutcome::Unknown) {
+            ErrorCode::WriteUnknown
+        } else {
+            code
+        };
+        Self {
+            code,
+            message: e.to_string(),
+            write_outcome,
+        }
     }
 }
 
@@ -70,10 +78,18 @@ impl CliError {
 #[must_use]
 pub fn exit_code(causes: &[ErrorCode]) -> u8 {
     use ErrorCode::*;
-    [WriteUnknown, Interrupted, Timeout, Partial, Denied, Operational, Usage]
-        .into_iter()
-        .find(|c| causes.contains(c))
-        .map_or(0, |c| c as u8)
+    [
+        WriteUnknown,
+        Interrupted,
+        Timeout,
+        Partial,
+        Denied,
+        Operational,
+        Usage,
+    ]
+    .into_iter()
+    .find(|c| causes.contains(c))
+    .map_or(0, |c| c as u8)
 }
 
 /// What a dispatch ends with.
@@ -102,6 +118,9 @@ mod tests {
         assert_eq!(CliError::from_io(&denied, None).code, ErrorCode::Denied);
         let lost = io::Error::new(io::ErrorKind::TimedOut, "no reply");
         let e = CliError::from_io(&lost, Some(WriteOutcome::Unknown));
-        assert_eq!((e.code, e.write_outcome), (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown)));
+        assert_eq!(
+            (e.code, e.write_outcome),
+            (ErrorCode::WriteUnknown, Some(WriteOutcome::Unknown))
+        );
     }
 }

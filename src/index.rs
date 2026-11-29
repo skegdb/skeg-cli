@@ -9,13 +9,25 @@ use crate::error::{CliError, ErrorCode};
 use crate::session::Session;
 
 fn invalid(what: &str, why: impl std::fmt::Display) -> CliError {
-    CliError { code: ErrorCode::Operational, message: format!("{what}: the server's answer cannot be read: {why}"), write_outcome: None }
+    CliError {
+        code: ErrorCode::Operational,
+        message: format!("{what}: the server's answer cannot be read: {why}"),
+        write_outcome: None,
+    }
 }
 
 /// An error reply as a command error: a refusal of authority is denied.
 pub(crate) fn refusal_or_error(what: &str, m: &str) -> CliError {
-    let code = if crate::status::refused(m) { ErrorCode::Denied } else { ErrorCode::Operational };
-    CliError { code, message: format!("{what}: {m}"), write_outcome: None }
+    let code = if crate::status::refused(m) {
+        ErrorCode::Denied
+    } else {
+        ErrorCode::Operational
+    };
+    CliError {
+        code,
+        message: format!("{what}: {m}"),
+        write_outcome: None,
+    }
 }
 
 /// The largest dimension a server takes (CAPABILITIES' limits.max_dim).
@@ -23,7 +35,15 @@ pub const MAX_DIM: u64 = 65_536;
 
 /// The fields of VINDEX.LIST a row must have, and those read as numbers.
 const REQUIRED: [&str; 4] = ["name", "dim", "kind", "backend"];
-const NUMBERS: [&str; 7] = ["dim", "n_vectors", "delta", "runs", "run_rows", "tombs", "base"];
+const NUMBERS: [&str; 7] = [
+    "dim",
+    "n_vectors",
+    "delta",
+    "runs",
+    "run_rows",
+    "tombs",
+    "base",
+];
 
 /// VINDEX.LIST's text: a row per line, `key=value` tokens; the known fields
 /// typed, the others kept under `extra` as text.
@@ -39,12 +59,28 @@ pub fn parse_list(text: &str) -> Result<Vec<Value>, String> {
             let mut row = Map::new();
             let mut extra = Map::new();
             for token in line.split(' ').filter(|t| !t.is_empty()) {
-                let (k, v) = token.split_once('=').ok_or_else(|| format!("line {}: {:?} is not key=value", i + 1, crate::output::cell(token)))?;
+                let (k, v) = token.split_once('=').ok_or_else(|| {
+                    format!(
+                        "line {}: {:?} is not key=value",
+                        i + 1,
+                        crate::output::cell(token)
+                    )
+                })?;
                 if row.contains_key(k) || extra.contains_key(k) {
-                    return Err(format!("line {}: {} given twice", i + 1, crate::output::cell(k)));
+                    return Err(format!(
+                        "line {}: {} given twice",
+                        i + 1,
+                        crate::output::cell(k)
+                    ));
                 }
                 if NUMBERS.contains(&k) {
-                    let n: u64 = v.parse().map_err(|_| format!("line {}: {k}={:?} is not a number", i + 1, crate::output::cell(v)))?;
+                    let n: u64 = v.parse().map_err(|_| {
+                        format!(
+                            "line {}: {k}={:?} is not a number",
+                            i + 1,
+                            crate::output::cell(v)
+                        )
+                    })?;
                     row.insert(k.to_owned(), json!(n));
                 } else if REQUIRED.contains(&k) || k == "resident" {
                     row.insert(k.to_owned(), json!(v));
@@ -52,11 +88,21 @@ pub fn parse_list(text: &str) -> Result<Vec<Value>, String> {
                     extra.insert(k.to_owned(), json!(v));
                 }
             }
-            if let Some(missing) = REQUIRED.iter().find(|k| row.get(**k).is_none_or(|v| v.as_str() == Some(""))) {
+            if let Some(missing) = REQUIRED
+                .iter()
+                .find(|k| row.get(**k).is_none_or(|v| v.as_str() == Some("")))
+            {
                 return Err(format!("line {}: no {missing}", i + 1));
             }
-            if !row["dim"].as_u64().is_some_and(|d| (1..=MAX_DIM).contains(&d)) {
-                return Err(format!("line {}: dim {} is not 1-{MAX_DIM}", i + 1, row["dim"]));
+            if !row["dim"]
+                .as_u64()
+                .is_some_and(|d| (1..=MAX_DIM).contains(&d))
+            {
+                return Err(format!(
+                    "line {}: dim {} is not 1-{MAX_DIM}",
+                    i + 1,
+                    row["dim"]
+                ));
             }
             row.insert("extra".into(), Value::Object(extra));
             Ok(Value::Object(row))
@@ -72,11 +118,15 @@ pub fn parse_list(text: &str) -> Result<Vec<Value>, String> {
 pub fn list(s: &mut Session) -> Result<Vec<Value>, CliError> {
     match s.read(&[b"SKEG.VINDEX.LIST".as_slice()])? {
         Frame::Bulk(b) => {
-            let text = std::str::from_utf8(&b).map_err(|_| invalid("SKEG.VINDEX.LIST", "bytes that are not UTF-8"))?;
+            let text = std::str::from_utf8(&b)
+                .map_err(|_| invalid("SKEG.VINDEX.LIST", "bytes that are not UTF-8"))?;
             parse_list(text).map_err(|e| invalid("SKEG.VINDEX.LIST", e))
         }
         Frame::Error(m) => Err(refusal_or_error("SKEG.VINDEX.LIST", &m)),
-        other => Err(invalid("SKEG.VINDEX.LIST", format!("a {other:?} frame, not its text"))),
+        other => Err(invalid(
+            "SKEG.VINDEX.LIST",
+            format!("a {other:?} frame, not its text"),
+        )),
     }
 }
 
@@ -88,8 +138,14 @@ fn value(f: &Frame) -> Value {
         Frame::Double(d) => json!(d),
         Frame::Boolean(b) => json!(b),
         Frame::Null => Value::Null,
-        Frame::Map(m) => Value::Object(m.iter().map(|(k, v)| (crate::resp::text(k), value(v))).collect()),
-        Frame::Array(a) | Frame::Set(a) | Frame::Push(a) => Value::Array(a.iter().map(value).collect()),
+        Frame::Map(m) => Value::Object(
+            m.iter()
+                .map(|(k, v)| (crate::resp::text(k), value(v)))
+                .collect(),
+        ),
+        Frame::Array(a) | Frame::Set(a) | Frame::Push(a) => {
+            Value::Array(a.iter().map(value).collect())
+        }
         other => json!(format!("{other:?}")),
     }
 }
@@ -104,7 +160,9 @@ fn info(m: &[(Frame, Frame)]) -> Result<Value, String> {
     for (k, v) in m {
         let key = match k {
             Frame::Simple(s) => s.clone(),
-            Frame::Bulk(b) => std::str::from_utf8(b).map_err(|_| "a key that is not UTF-8".to_owned())?.to_owned(),
+            Frame::Bulk(b) => std::str::from_utf8(b)
+                .map_err(|_| "a key that is not UTF-8".to_owned())?
+                .to_owned(),
             _ => return Err("a key that is not text".to_owned()),
         };
         if out.insert(key.clone(), value(v)).is_some() {
@@ -154,7 +212,14 @@ pub fn render_list(rows: &[Value]) -> String {
     let s = |v: &Value| cell(&v.as_str().map_or_else(|| v.to_string(), str::to_owned));
     let mut out = String::from("NAME\tDIM\tKIND\tBACKEND\tVECTORS\n");
     for r in rows {
-        out += &format!("{}\t{}\t{}\t{}\t{}\n", s(&r["name"]), s(&r["dim"]), s(&r["kind"]), s(&r["backend"]), s(&r["n_vectors"]));
+        out += &format!(
+            "{}\t{}\t{}\t{}\t{}\n",
+            s(&r["name"]),
+            s(&r["dim"]),
+            s(&r["kind"]),
+            s(&r["backend"]),
+            s(&r["n_vectors"])
+        );
     }
     out
 }
@@ -166,7 +231,11 @@ pub fn render_info(name: &str, info: &Value) -> String {
     let mut out = format!("index: {}\n", cell(name));
     if let Some(m) = info.as_object() {
         for (k, v) in m {
-            out += &format!("{}: {}\n", cell(k), cell(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)));
+            out += &format!(
+                "{}: {}\n",
+                cell(k),
+                cell(&v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            );
         }
     }
     out
@@ -187,11 +256,20 @@ pub struct Create {
 
 impl Create {
     fn args(&self) -> Vec<String> {
-        let mut a = vec!["SKEG.VINDEX.CREATE".to_owned(), self.name.clone(), self.dim.to_string()];
+        let mut a = vec![
+            "SKEG.VINDEX.CREATE".to_owned(),
+            self.name.clone(),
+            self.dim.to_string(),
+        ];
         if let Some(k) = &self.kind {
             a.extend(["KIND".to_owned(), k.clone()]);
         }
-        a.extend(["BACKEND".to_owned(), self.backend.clone(), "PERSISTENCE".to_owned(), self.persistence.clone()]);
+        a.extend([
+            "BACKEND".to_owned(),
+            self.backend.clone(),
+            "PERSISTENCE".to_owned(),
+            self.persistence.clone(),
+        ]);
         if let Some(l) = self.l {
             a.extend(["L".to_owned(), l.to_string()]);
         }
@@ -217,11 +295,21 @@ pub struct Created {
 pub fn create(s: &mut Session, c: &Create) -> Result<Created, CliError> {
     let args = c.args();
     let refs: Vec<&[u8]> = args.iter().map(String::as_bytes).collect();
-    s.mutate(&refs, &crate::session::ack_ok).map_err(|e| match e.write_outcome {
-        Some(crate::error::WriteOutcome::Rejected) => CliError { code: if crate::status::refused(&e.message) { ErrorCode::Denied } else { ErrorCode::Operational }, ..e },
-        _ => e,
-    })?;
-    Ok(Created { effective: describe(s, &c.name) })
+    s.mutate(&refs, &crate::session::ack_ok)
+        .map_err(|e| match e.write_outcome {
+            Some(crate::error::WriteOutcome::Rejected) => CliError {
+                code: if crate::status::refused(&e.message) {
+                    ErrorCode::Denied
+                } else {
+                    ErrorCode::Operational
+                },
+                ..e
+            },
+            _ => e,
+        })?;
+    Ok(Created {
+        effective: describe(s, &c.name),
+    })
 }
 
 /// Drop `name`: sent once, confirmed only by `+OK`, never sent again.

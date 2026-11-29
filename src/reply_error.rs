@@ -8,12 +8,16 @@
 #[must_use]
 pub fn parse(line: &str) -> (&str, Option<&str>) {
     let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let code = rest.strip_prefix('[').and_then(|r| r.split_once("] ")).map(|(c, _)| c).filter(|c| {
-        let mut chars = c.chars();
-        c.len() <= 32
-            && chars.next().is_some_and(|f| f.is_ascii_uppercase())
-            && chars.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
-    });
+    let code = rest
+        .strip_prefix('[')
+        .and_then(|r| r.split_once("] "))
+        .map(|(c, _)| c)
+        .filter(|c| {
+            let mut chars = c.chars();
+            c.len() <= 32
+                && chars.next().is_some_and(|f| f.is_ascii_uppercase())
+                && chars.all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        });
     (word, code)
 }
 
@@ -21,12 +25,23 @@ pub fn parse(line: &str) -> (&str, Option<&str>) {
 /// operator command for a caller that is not the operator.
 #[must_use]
 pub fn denied(line: &str) -> bool {
-    matches!(parse(line), ("NOAUTH" | "WRONGPASS" | "NOPERM", _) | ("ERR", Some("DENIED")))
+    matches!(
+        parse(line),
+        ("NOAUTH" | "WRONGPASS" | "NOPERM", _) | ("ERR", Some("DENIED"))
+    )
 }
 
 /// Words whose refusal comes before anything is applied: admission, routing,
 /// type, authority.
-const REFUSING_WORDS: [&str; 7] = ["BACKPRESSURE", "RATELIMITED", "CROSSSLOT", "WRONGTYPE", "NOAUTH", "WRONGPASS", "NOPERM"];
+const REFUSING_WORDS: [&str; 7] = [
+    "BACKPRESSURE",
+    "RATELIMITED",
+    "CROSSSLOT",
+    "WRONGTYPE",
+    "NOAUTH",
+    "WRONGPASS",
+    "NOPERM",
+];
 
 /// Codes the server decides before a write.
 const REFUSING_CODES: [&str; 12] = [
@@ -66,8 +81,14 @@ mod tests {
 
     #[test]
     fn word_and_code() {
-        assert_eq!(parse("ERR [NOT_FOUND] vindex 'x' not found"), ("ERR", Some("NOT_FOUND")));
-        assert_eq!(parse("BACKPRESSURE [BUSY] queue"), ("BACKPRESSURE", Some("BUSY")));
+        assert_eq!(
+            parse("ERR [NOT_FOUND] vindex 'x' not found"),
+            ("ERR", Some("NOT_FOUND"))
+        );
+        assert_eq!(
+            parse("BACKPRESSURE [BUSY] queue"),
+            ("BACKPRESSURE", Some("BUSY"))
+        );
         assert_eq!(parse("ERR wrong number of arguments"), ("ERR", None));
         assert_eq!(parse("ERR [lower] x"), ("ERR", None));
         assert_eq!(parse("ERR [NOT_FOUND]x"), ("ERR", None));
@@ -98,7 +119,14 @@ mod tests {
         ] {
             assert!(!refused_before_write(unknown), "{unknown}");
         }
-        assert!(denied("ERR [DENIED] admin privileges required") && denied("WRONGPASS x") && !denied("ERR admin privileges required"));
-        assert!(unknown_command("ERR [UNKNOWN_COMMAND] unknown command 'X'") && !unknown_command("ERR unknown command 'X'"));
+        assert!(
+            denied("ERR [DENIED] admin privileges required")
+                && denied("WRONGPASS x")
+                && !denied("ERR admin privileges required")
+        );
+        assert!(
+            unknown_command("ERR [UNKNOWN_COMMAND] unknown command 'X'")
+                && !unknown_command("ERR unknown command 'X'")
+        );
     }
 }

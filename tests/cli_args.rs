@@ -35,7 +35,10 @@ fn help_and_version_succeed_on_stdout() {
     for flag in ["-V", "--version"] {
         let o = cli(&[flag]);
         assert!(o.status.success());
-        assert_eq!(stdout(&o), format!("skeg-cli {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            stdout(&o),
+            format!("skeg-cli {}\n", env!("CARGO_PKG_VERSION"))
+        );
     }
 }
 
@@ -44,29 +47,59 @@ fn an_unknown_command_fails_with_the_usage() {
     let o = cli(&["frobnicate"]);
     assert!(!o.status.success());
     let e = stderr(&o);
-    assert!(e.starts_with("skeg-cli: unknown command 'frobnicate'"), "{e}");
+    assert!(
+        e.starts_with("skeg-cli: unknown command 'frobnicate'"),
+        "{e}"
+    );
     assert!(e.contains("COMMANDS:"));
 }
 
 #[test]
 fn build_help_is_printed_wherever_it_appears() {
-    for args in [&["build", "--help"][..], &["build", "--input", "x", "-h"][..]] {
+    for args in [
+        &["build", "--help"][..],
+        &["build", "--input", "x", "-h"][..],
+    ] {
         let o = cli(args);
         assert!(o.status.success());
-        assert!(stdout(&o).starts_with("skeg-cli build - load a vector dataset into a new data directory"));
+        assert!(
+            stdout(&o)
+                .starts_with("skeg-cli build - load a vector dataset into a new data directory")
+        );
     }
 }
 
 #[test]
 fn build_argument_errors_keep_their_messages() {
     let cases: [(&[&str], &str); 7] = [
-        (&["build", "--r", "64"], "skeg-cli: '--r' is gone: the server sets the graph degree\n"),
-        (&["build", "--input"], "skeg-cli: missing value for '--input'\n"),
-        (&["build", "--bogus", "1"], "skeg-cli: unknown flag '--bogus'\n\nskeg-cli build"),
-        (&["build", "--output", "o"], "skeg-cli: 'build' requires --input\n"),
-        (&["build", "--input", "i"], "skeg-cli: 'build' requires --output\n"),
-        (&["build", "--input", "i", "--output", "o", "--name", ""], "skeg-cli: --name must not be empty\n"),
-        (&["build", "--l", "x"], "skeg-cli: '--l' expects an integer, got 'x'\n"),
+        (
+            &["build", "--r", "64"],
+            "skeg-cli: '--r' is gone: the server sets the graph degree\n",
+        ),
+        (
+            &["build", "--input"],
+            "skeg-cli: missing value for '--input'\n",
+        ),
+        (
+            &["build", "--bogus", "1"],
+            "skeg-cli: unknown flag '--bogus'\n\nskeg-cli build",
+        ),
+        (
+            &["build", "--output", "o"],
+            "skeg-cli: 'build' requires --input\n",
+        ),
+        (
+            &["build", "--input", "i"],
+            "skeg-cli: 'build' requires --output\n",
+        ),
+        (
+            &["build", "--input", "i", "--output", "o", "--name", ""],
+            "skeg-cli: --name must not be empty\n",
+        ),
+        (
+            &["build", "--l", "x"],
+            "skeg-cli: '--l' expects an integer, got 'x'\n",
+        ),
     ];
     for (args, want) in cases {
         let o = cli(args);
@@ -108,5 +141,9 @@ fn inspect_of_a_missing_directory_fails() {
     let missing = root.path().join("absent");
     let o = cli(&["inspect", missing.to_str().unwrap()]);
     assert!(!o.status.success());
-    assert!(stderr(&o).starts_with("skeg-cli: inspect failed:"), "{}", stderr(&o));
+    assert!(
+        stderr(&o).starts_with("skeg-cli: inspect failed:"),
+        "{}",
+        stderr(&o)
+    );
 }

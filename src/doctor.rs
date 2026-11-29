@@ -27,12 +27,19 @@ fn unavailable(reason: &str) -> Value {
 
 /// The report's sections, and whether every one of them is ok.
 #[must_use]
-pub fn doctor(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Option<std::ffi::OsString>, local: bool) -> (Value, bool) {
+pub fn doctor(
+    profiles: Option<&Path>,
+    flags: &Flags,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    local: bool,
+) -> (Value, bool) {
     let mut sections = serde_json::Map::new();
     let (client, effective) = client(profiles, flags, env);
     let credential = effective.as_ref().map(credential);
     let client = match &credential {
-        Some(Credential::Refused(reason, message)) if client["status"] == "ok" => problem(reason, *message),
+        Some(Credential::Refused(reason, message)) if client["status"] == "ok" => {
+            problem(reason, *message)
+        }
         _ => client,
     };
     sections.insert("client".into(), client);
@@ -53,7 +60,9 @@ pub fn doctor(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Opti
                     session = Some(s);
                     ok(json!({"signed_in": login.is_some()}))
                 }
-                Err(err) if err.code == crate::error::ErrorCode::Denied => problem("login_refused", err.message),
+                Err(err) if err.code == crate::error::ErrorCode::Denied => {
+                    problem("login_refused", err.message)
+                }
                 Err(err) => problem(err.code.name(), err.message),
             }
         }
@@ -70,10 +79,13 @@ pub fn doctor(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Opti
         }
     }
     if local {
-        sections.insert("local".into(), match crate::server::resolve(Path::new("skeg")) {
-            Ok(p) => ok(json!({"skeg_on_path": p.display().to_string()})),
-            Err(_) => problem("skeg_not_on_path", "no `skeg` server binary on PATH"),
-        });
+        sections.insert(
+            "local".into(),
+            match crate::server::resolve(Path::new("skeg")) {
+                Ok(p) => ok(json!({"skeg_on_path": p.display().to_string()})),
+                Err(_) => problem("skeg_not_on_path", "no `skeg` server binary on PATH"),
+            },
+        );
     }
     let all_ok = sections.values().all(|s| s["status"] == "ok");
     (json!({"sections": sections}), all_ok)
@@ -81,13 +93,20 @@ pub fn doctor(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Opti
 
 /// The profiles file, the resolved connection and the password file, by
 /// metadata alone.
-fn client(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> (Value, Option<Effective>) {
+fn client(
+    profiles: Option<&Path>,
+    flags: &Flags,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> (Value, Option<Effective>) {
     let file = match profiles {
         Some(p) => match crate::profile::load(p) {
             Ok(f) => f,
             Err(e) => return (problem("profiles_refused", e.message), None),
         },
-        None => Profiles { schema_version: 1, ..Profiles::default() },
+        None => Profiles {
+            schema_version: 1,
+            ..Profiles::default()
+        },
     };
     let e = match crate::profile::resolve(flags, env, &file) {
         Ok(e) => e,
@@ -100,11 +119,17 @@ fn client(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Option<s
         "password_file": {"set": e.password_file.value.is_some(), "source": e.password_file.source},
     });
     let verdict = if e.addr.value.is_none() {
-        problem("no_address", "no address: give --addr, set SKEG_CLIENT__ADDR, or select a profile with one")
+        problem(
+            "no_address",
+            "no address: give --addr, set SKEG_CLIENT__ADDR, or select a profile with one",
+        )
     } else {
         match e.password_file.value.as_deref().map(password_file_state) {
             Some(Err((reason, message))) => problem(reason, message),
-            _ if e.user.value.is_some() && e.password_file.value.is_none() => problem("no_password_source", "a user with no password file: doctor does not prompt"),
+            _ if e.user.value.is_some() && e.password_file.value.is_none() => problem(
+                "no_password_source",
+                "a user with no password file: doctor does not prompt",
+            ),
             _ => ok(details),
         }
     };
@@ -114,12 +139,19 @@ fn client(profiles: Option<&Path>, flags: &Flags, env: &dyn Fn(&str) -> Option<s
 /// A password file's state from its metadata: never its content, never its path.
 fn password_file_state(p: &Path) -> Result<(), (&'static str, &'static str)> {
     use std::os::unix::fs::PermissionsExt;
-    let m = std::fs::symlink_metadata(p).map_err(|_| ("password_file_missing", "the password file cannot be found"))?;
+    let m = std::fs::symlink_metadata(p)
+        .map_err(|_| ("password_file_missing", "the password file cannot be found"))?;
     if !m.is_file() {
-        return Err(("password_file_not_regular", "the password file is not a regular file"));
+        return Err((
+            "password_file_not_regular",
+            "the password file is not a regular file",
+        ));
     }
     if m.permissions().mode() & 0o077 != 0 {
-        return Err(("password_file_not_private", "the password file can be read by others than its owner"));
+        return Err((
+            "password_file_not_private",
+            "the password file can be read by others than its owner",
+        ));
     }
     Ok(())
 }
@@ -136,19 +168,36 @@ enum Credential {
 /// The credential of `e`: its password read only from a password file that
 /// passes, and any failure to read it a refusal, not an absent login.
 fn credential(e: &Effective) -> Credential {
-    let Some(user) = e.user.value.clone() else { return Credential::NotRequired };
+    let Some(user) = e.user.value.clone() else {
+        return Credential::NotRequired;
+    };
     let Some(p) = e.password_file.value.clone() else {
-        return Credential::Refused("no_password_source", "a user with no password file: doctor does not prompt");
+        return Credential::Refused(
+            "no_password_source",
+            "a user with no password file: doctor does not prompt",
+        );
     };
     if let Err((reason, message)) = password_file_state(&p) {
         return Credential::Refused(reason, message);
     }
     use crate::auth::secret::{SecretError, SecretSource, read_secret};
     match read_secret(&SecretSource::File(p)) {
-        Ok(pw) => Credential::Available(Login { user, password: Secret::new(pw) }),
-        Err(SecretError::Empty) => Credential::Refused("password_empty", "the password file holds an empty password"),
-        Err(SecretError::TooLarge) => Credential::Refused("password_too_large", "the password file is larger than a password may be"),
-        Err(_) => Credential::Refused("password_unreadable", "the password file cannot be read as a password"),
+        Ok(pw) => Credential::Available(Login {
+            user,
+            password: Secret::new(pw),
+        }),
+        Err(SecretError::Empty) => Credential::Refused(
+            "password_empty",
+            "the password file holds an empty password",
+        ),
+        Err(SecretError::TooLarge) => Credential::Refused(
+            "password_too_large",
+            "the password file is larger than a password may be",
+        ),
+        Err(_) => Credential::Refused(
+            "password_unreadable",
+            "the password file cannot be read as a password",
+        ),
     }
 }
 
@@ -157,7 +206,13 @@ fn server(hello: &Frame) -> Value {
     let field = |k: &str| crate::resp::field(hello, k).map(crate::resp::text);
     match field("version") {
         None => problem("missing_version", "the server's HELLO names no version"),
-        Some(v) if !crate::server::supported(&v) => problem("unsupported_version", format!("version {:?} is not one this CLI drives (0.8.x)", crate::output::cell(&v))),
+        Some(v) if !crate::server::supported(&v) => problem(
+            "unsupported_version",
+            format!(
+                "version {:?} is not one this CLI drives (0.8.x)",
+                crate::output::cell(&v)
+            ),
+        ),
         Some(v) => ok(json!({"name": field("server"), "version": v, "proto": field("proto")})),
     }
 }
@@ -167,7 +222,9 @@ fn authorization(s: &mut Session) -> Value {
     match s.read(&[b"SKEG.STATS".as_slice()]) {
         Err(e) => problem(e.code.name(), e.message),
         Ok(Frame::Error(m)) if crate::status::refused(&m) => unavailable("permission_denied"),
-        Ok(Frame::Error(m)) if crate::reply_error::unknown_command(&m) => unavailable("unsupported"),
+        Ok(Frame::Error(m)) if crate::reply_error::unknown_command(&m) => {
+            unavailable("unsupported")
+        }
         Ok(Frame::Error(_)) => unavailable("error"),
         Ok(f) if crate::status::figures(&f) => ok(json!({"operator_figures": true})),
         Ok(_) => unavailable("invalid_response"),
@@ -207,7 +264,12 @@ pub fn render(data: &Value) -> String {
 pub fn write_report(path: &Path, report: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
     f.write_all(report.as_bytes())?;
     f.sync_all()
 }
