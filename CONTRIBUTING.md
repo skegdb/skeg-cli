@@ -9,7 +9,8 @@ a default, discuss the approach in the issue before implementing it. A typo or
 broken documentation link can go directly to a pull request.
 
 - For a bug, include the skeg-cli and Skeg versions, operating system and
-  architecture, and the shortest steps that reproduce it. Say what you expected and what happened.
+  architecture, and the shortest steps that reproduce it. Say what you
+  expected and what happened.
 - For a proposal, describe the user problem and how we can tell it is solved.
 - Use synthetic data when possible. Remove credentials and private data from
   examples, logs and attachments.
