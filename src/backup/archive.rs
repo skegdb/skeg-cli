@@ -470,7 +470,7 @@ fn check_end_of_archive<D: Read>(
     if tail < BLOCK {
         return Err(BackupError::Truncated);
     }
-    if tail % BLOCK != 0 {
+    if !tail.is_multiple_of(BLOCK) {
         return Err(BackupError::TrailingData);
     }
     Ok(())

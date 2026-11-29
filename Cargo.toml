@@ -56,4 +56,3 @@ harness = false
 
 [lints.clippy]
 uninlined_format_args = "allow"
-manual_is_multiple_of = "allow"

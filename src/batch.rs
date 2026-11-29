@@ -184,7 +184,7 @@ fn unbase64(s: &str) -> Result<Vec<u8>, String> {
         }))
     };
     let b = s.as_bytes();
-    if b.len() % 4 != 0 {
+    if !b.len().is_multiple_of(4) {
         return Err("base64 of a length that is not a multiple of 4".to_owned());
     }
     let mut out = Vec::with_capacity(b.len() / 4 * 3);
