@@ -743,6 +743,8 @@ dependencies = [
 [[package]]
 name = "skeg-resp3"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5adf40d86a4179dc07e5751860eea0955debee38ee2131d27dd5638077c0cb8"
 dependencies = [
  "bytes",
  "thiserror",
@@ -751,10 +753,11 @@ dependencies = [
 [[package]]
 name = "skeg-tenant"
 version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff8350b79b9b6167535e75bd4d6ec4d24490466375ceb00df33ebfc5d79a8984"
 dependencies = [
  "ahash",
  "argon2",
- "bytes",
  "crc32c",
  "hmac",
  "parking_lot",
