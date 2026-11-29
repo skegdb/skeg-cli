@@ -1,24 +1,66 @@
+<p align="center">
+  <a href="https://skegdb.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://skegdb.com/brand/skeg-logo-color.svg">
+      <img src="https://skegdb.com/brand/skeg-logo-black.svg" alt="Skeg" width="320">
+    </picture>
+  </a>
+</p>
+
 # skeg-cli
 
-Operator tools for [skeg](https://github.com/skegdb/skeg) 0.8: load a
-dataset into a new store, inspect a stopped store, read a running server's
-counters, manage the logins of an auth store, and back a store up and
-restore it.
+![Rust](https://img.shields.io/badge/Rust-202020?logo=rust&logoColor=white)
+
+Operator tools for [Skeg](https://github.com/skegdb/skeg) 0.8. Use them to
+build a store from vectors, inspect a stopped store, read server counters,
+manage logins, or back up and restore a store.
+
+## Install
+
+The CLI has its own version. The examples use `skeg-cli` 0.2.0 and the
+Skeg 0.8 `skeg` server binary. Install both and make them available on `PATH`.
+Get the server from the [Skeg releases](https://github.com/skegdb/skeg/releases).
 
 ```sh
-cargo install skeg-cli
-brew tap skegdb/tap && brew install skeg-cli
+cargo install skeg-cli --version 0.2.0 --locked
+skeg-cli --version
+skeg --version
 ```
 
-Pre-built aarch64 tarballs (Apple Silicon, Linux ARM) are attached to
-every GitHub Release.
+For prebuilt CLI binaries, see the [release assets](https://github.com/skegdb/skeg-cli/releases)
+for Apple Silicon (`aarch64-apple-darwin`) and Linux ARM64
+(`aarch64-unknown-linux-gnu`). The `skegdb/tap` Homebrew tap also provides
+the `skeg-cli` formula.
 
-`build`, `inspect` and `backup` never read or write the store's files in a
-format of their own. They start a private `skeg` (the 0.8 binary named by
-`--server`, default `skeg` on `PATH`) on the directory, listening on a free
-loopback port, and let it do the work. A store is therefore always in the
-format of the server that serves it. The operator's `SKEG_*` environment is
-not passed to that private server.
+## Build and inspect a sample store
+
+With Python 3 and both binaries available, create a scratch directory and
+write three four-dimensional vectors in `.fbin` format. `build` assigns IDs
+from the zero-based row positions. `inspect` opens the finished store
+read-only and reports its indexes.
+
+```sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/skeg-cli.XXXXXX")
+python3 - "$work/vectors.fbin" <<'PY'
+import struct
+import sys
+
+vectors = [(1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0)]
+with open(sys.argv[1], "wb") as output:
+    output.write(struct.pack("<II", len(vectors), len(vectors[0])))
+    for vector in vectors:
+        output.write(struct.pack("<4f", *vector))
+PY
+
+skeg-cli build --input "$work/vectors.fbin" --output "$work/store" --name docs
+skeg-cli inspect "$work/store"
+```
+
+Look for `docs` with `dim=4` and `vectors=3` in the inspection report. Skeg
+preallocates storage, so even this small example can use several GiB on
+disk. Remove the scratch directory when you are done, or keep it to serve
+the store. To build again, use a fresh output directory. If the CLI cannot
+start `skeg`, check `PATH` or pass the server binary with `--server`.
 
 ## Commands
 
@@ -35,6 +77,10 @@ rows into the graph (`SKEG.VINDEX.CONSOLIDATE`), and reports the count,
 which must equal the rows sent. The dataset is read in batches and is never
 held in memory whole.
 
+`build` and `inspect` start a private server on a free loopback port. The
+server binary selected by `--server` determines the store format. The CLI
+removes `SKEG_*` environment variables before starting the private server.
+
 | Flag              | Meaning                                                                                 | Default         |
 | ----------------- | --------------------------------------------------------------------------------------- | --------------- |
 | `--input <FILE>`  | `.npy` (NumPy 1.0, `<f4`, C order) or `.fbin` (`[u32 n][u32 dim][f32 data]`)            | required        |
@@ -44,8 +90,9 @@ held in memory whole.
 | `--l <L>`         | Query-time search-list size                                                              | the server's    |
 | `--server <PATH>` | The skeg 0.8 binary                                                                      | `skeg` on PATH  |
 
-A value that is not finite is refused, naming its row and column. On any
-failure the output directory is left empty.
+A value that is not finite is refused, naming its row and column. Use a new
+or empty output directory. If a build fails after work begins, the CLI
+attempts to remove the files it created there.
 
 ### `inspect`: what a stopped store holds
 
