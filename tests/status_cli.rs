@@ -210,7 +210,8 @@ fn server_bin() -> PathBuf {
 
 /// A strict server over a store with `root` (admin tenant ops) and `alice`
 /// (tenant acme), guarded from its spawn; its address.
-// ponytail: a second copy of auth_cli.rs's Live start; one support module once a third test file needs it.
+// A second copy of auth_cli.rs's Live start; one support module once a third
+// test file needs it.
 fn real_server(dir: &Path) -> (child::Guard, String) {
     use std::io::BufRead;
     let store = dir.join("auth.kdb");

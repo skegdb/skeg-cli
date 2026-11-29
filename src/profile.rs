@@ -407,7 +407,7 @@ fn lease(path: &Path) -> Result<File, CliError> {
 /// A new private temporary, synced, renamed over `path`, the directory
 /// synced: the auth store's commit (`auth/store.rs`), for a file with no
 /// secret in it.
-// ponytail: a second copy of that commit; one shared module once a third file needs it.
+// A second copy of that commit; one shared module once a third file needs it.
 fn commit(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut name = path.file_name().unwrap_or_default().to_owned();
