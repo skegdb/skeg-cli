@@ -1,6 +1,6 @@
 # Skeg CLI guide
 
-Operator tools for [Skeg](https://github.com/skegdb/skeg) 0.8. Use them to
+Operator tools for [Skeg](https://github.com/skegdb/skeg). Use them to
 build a store from vectors, inspect a stopped store, read server counters,
 manage logins, or back up and restore a store.
 
