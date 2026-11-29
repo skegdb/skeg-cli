@@ -11,8 +11,9 @@
 
 ![Rust](https://img.shields.io/badge/Rust-202020?logo=rust&logoColor=white)
 
-Operator tools for Skeg 0.8. Build a store from existing vectors, inspect a
+Operator tools for Skeg. Build a store from existing vectors, inspect a
 stopped store, read server counters, manage logins and back up or restore data.
+skeg-cli 0.2 works with Skeg 0.8 servers.
 
 ## Install
 
@@ -22,7 +23,7 @@ cargo install skeg-cli --version 0.2.0 --locked
 
 Or `brew install skegdb/tap/skeg-cli`, or an archive from the
 [releases](https://github.com/skegdb/skeg-cli/releases) for Apple Silicon and
-Linux ARM64. `build`, `inspect` and `backup` run the Skeg 0.8 server: `skeg`
+Linux ARM64. `build`, `inspect` and `backup` run the Skeg server: `skeg`
 on `PATH`, or the binary given with `--server`.
 
 [CLI guide and examples](docs/cli-guide.md) · [Skeg documentation](https://skegdb.com/docs/)
